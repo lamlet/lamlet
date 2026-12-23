@@ -4,3 +4,6 @@
 __pycache__/
 .pytest_cache/
 *.egg-info/
+
+python/lamlet/_native*.so
+python/lamlet/_native*.pyd

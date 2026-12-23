@@ -41,6 +41,7 @@ impl PyLimits {
 
 #[pymethods]
 impl PyLimits {
+    /// Runtime defaults, with the given fields overridden.
     #[new]
     #[pyo3(signature = (
         max_instructions=None,
@@ -69,7 +70,7 @@ impl PyLimits {
         }
     }
 
-    /// The defaults Lamlet uses to prepare a document.
+    /// The default limits Lamlet uses to prepare a document.
     #[staticmethod]
     fn preparation() -> PyLimits {
         PyLimits::from_embed(embed::Limits::static_default())

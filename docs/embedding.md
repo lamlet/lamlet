@@ -4,6 +4,9 @@ This guide is for a Rust program (a *host*) that uses Lamlet documents: it check
 computed values, calls their functions, and gives them functions of its own. Everything here is in one module,
 `lamlet::embed`. The rest of the crate is internal and may change between minor versions.
 
+The Python binding in `crates/lamlet-python/` exposes this embedding surface to Python; see
+[python.md](python.md).
+
 Four complete programs accompany this guide in `crates/lamlet/examples/`. They check their own output and run
 in CI:
 

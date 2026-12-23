@@ -130,6 +130,7 @@ pub(crate) struct PyEngine {
 
 #[pymethods]
 impl PyEngine {
+    /// Create an engine with the default package set and budgets.
     #[new]
     fn new() -> PyEngine {
         PyEngine {
@@ -137,6 +138,7 @@ impl PyEngine {
         }
     }
 
+    /// Check a document, using this engine's current configuration snapshot.
     #[pyo3(signature = (source, *, filename=None))]
     fn compile(
         &self,
@@ -148,6 +150,7 @@ impl PyEngine {
         compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME))
     }
 
+    /// Add an in-memory package; later compilations see it, earlier documents keep their snapshot.
     #[pyo3(signature = (name, source, *, exports=None))]
     fn add_package(
         &self,
@@ -174,6 +177,7 @@ impl PyEngine {
         Ok(())
     }
 
+    /// Set the budgets used to prepare documents checked later.
     #[pyo3(signature = (limits,))]
     fn set_static_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
         let mut state = thread(py, self.state.borrow_mut())?;
@@ -182,6 +186,7 @@ impl PyEngine {
         Ok(())
     }
 
+    /// Set the default runtime limits of instances created from documents checked later.
     #[pyo3(signature = (limits,))]
     fn set_default_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
         let mut state = thread(py, self.state.borrow_mut())?;
@@ -199,11 +204,13 @@ pub(crate) struct PyDocument {
 
 #[pymethods]
 impl PyDocument {
+    /// Render with a fresh instance; runtime inputs are not set.
     fn render(&self, py: Python<'_>) -> PyResult<String> {
         let core = thread(py, self.core.borrow())?;
         render_document(py, &core)
     }
 
+    /// Create a new reusable instance of this document.
     fn instance(&self, py: Python<'_>) -> PyResult<PyInstance> {
         let core = thread(py, self.core.borrow())?;
         let instance = core
@@ -227,6 +234,7 @@ pub(crate) struct PyInstance {
 
 #[pymethods]
 impl PyInstance {
+    /// Call a static top-level binding with converted arguments.
     #[pyo3(signature = (name, *args))]
     fn call(&self, py: Python<'_>, name: &str, args: Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
         let mut core = thread(py, self.core.borrow_mut())?;
@@ -246,6 +254,7 @@ impl PyInstance {
         value_to_python(py, &value, &format!("result of `{name}`"))
     }
 
+    /// Evaluate and render this instance's document with the plain-text formatter.
     fn render(&self, py: Python<'_>) -> PyResult<String> {
         let mut core = thread(py, self.core.borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
@@ -254,6 +263,7 @@ impl PyInstance {
             .map_err(|error| lamlet_error(py, error))
     }
 
+    /// Set a host input; it persists until removed.
     #[pyo3(signature = (key, value))]
     fn set_input(&self, py: Python<'_>, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
@@ -264,6 +274,7 @@ impl PyInstance {
         Ok(())
     }
 
+    /// Remove a host input.
     #[pyo3(signature = (key,))]
     fn remove_input(&self, py: Python<'_>, key: &str) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
@@ -271,6 +282,7 @@ impl PyInstance {
         Ok(())
     }
 
+    /// Set the `std.time` input.
     #[pyo3(signature = (unix_seconds,))]
     fn set_time(&self, py: Python<'_>, unix_seconds: i64) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
@@ -278,12 +290,14 @@ impl PyInstance {
         Ok(())
     }
 
+    /// Release package and execution state; inputs, time, and limits remain.
     fn reset(&self, py: Python<'_>) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
         core.instance.reset();
         Ok(())
     }
 
+    /// Evaluate every expression region and return its `(index, value)` pairs.
     fn evaluate(&self, py: Python<'_>) -> PyResult<Vec<(u32, Py<PyAny>)>> {
         let values = {
             let mut core = thread(py, self.core.borrow_mut())?;
@@ -300,6 +314,7 @@ impl PyInstance {
             .collect()
     }
 
+    /// Set this instance's runtime limits.
     #[pyo3(signature = (limits,))]
     fn set_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
@@ -308,6 +323,7 @@ impl PyInstance {
     }
 }
 
+/// Check a document with the current thread's default engine.
 #[pyfunction(name = "compile")]
 #[pyo3(signature = (source, *, filename=None))]
 pub(crate) fn py_compile(
@@ -323,6 +339,7 @@ pub(crate) fn py_compile(
     )
 }
 
+/// Check and render a document with the current thread's default engine.
 #[pyfunction(name = "render")]
 #[pyo3(signature = (source, *, filename=None))]
 pub(crate) fn py_render(py: Python<'_>, source: &str, filename: Option<&str>) -> PyResult<String> {

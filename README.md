@@ -16,8 +16,9 @@ else is a comment to the language, which a document host can preserve as prose. 
 expose APIs implemented outside Lamlet without changing this source convention.
 
 This repository contains a working Rust interpreter (`crates/lamlet`), documents built to other formats
-(`crates/lamlet-doc`, [docs/documents.md](docs/documents.md)), and a CLI (`crates/lamlet-cli`). Tools for one kind
-of document are extensions in their own repositories, such as `lamlet-present` for narrated presentations.
+(`crates/lamlet-doc`, [docs/documents.md](docs/documents.md)), a CLI (`crates/lamlet-cli`), and Python bindings
+(`crates/lamlet-python`, [docs/python.md](docs/python.md)). Tools for one kind of document are extensions in their
+own repositories, such as `lamlet-present` for narrated presentations.
 
 ## Documentation
 
@@ -25,6 +26,7 @@ of document are extensions in their own repositories, such as `lamlet-present` f
 - [Quick start](docs/quick-start.md): the language in ten minutes, for readers who know functional programming.
 - [Language specification](docs/spec.md): syntax, core calculus, types, stages, errors, and the `K` boundary.
 - [Embedding guide](docs/embedding.md): using Lamlet from a Rust program, with four example hosts.
+- [Python bindings](docs/python.md): checking and rendering Lamlet documents, and calling their functions from Python.
 - [Host interface](docs/host.md): pure descriptions, and the contract every host follows.
 - [Naming conventions](docs/conventions.md): recommended names for code, packages, ids, files, and extensions.
 - [Design rationale](docs/rationale.md): the decisions behind the language, and the alternatives considered.
@@ -54,6 +56,9 @@ cargo build --release
 ./target/release/lamlet fmt page.lam                 # lay out the code: one line when it fits, one part per line when not
 cargo test                                           # unit, semantic, fixture, and CLI tests
 ```
+
+The Python bindings are built locally with Maturin; the package is not published. See
+[docs/python.md](docs/python.md) for installation and the API.
 
 The language and `std` remain application-independent. Host libraries and consumer integration plans belong to
 their own projects; this repository uses general contracts and synthetic fixtures.

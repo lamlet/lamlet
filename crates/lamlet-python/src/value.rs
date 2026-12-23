@@ -17,6 +17,7 @@ pub(crate) struct Variant {
 
 #[pymethods]
 impl Variant {
+    /// Create a variant from its tag and payload.
     #[new]
     fn new(tag: String, payload: Bound<'_, PyAny>) -> Variant {
         Variant {
@@ -25,11 +26,13 @@ impl Variant {
         }
     }
 
+    /// The variant's alternative label.
     #[getter]
     fn tag(&self) -> &str {
         &self.tag
     }
 
+    /// The variant's payload, converted recursively.
     #[getter]
     fn payload(&self, py: Python<'_>) -> Py<PyAny> {
         self.payload.clone_ref(py)

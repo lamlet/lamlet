@@ -6,6 +6,12 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ## Unreleased
 
+### Added
+
+- Python bindings in `crates/lamlet-python/` for checking and rendering Lamlet documents, calling their
+  functions with scalar, list, record, and variant values, and reusing engine and instance state. The package is
+  built locally with Maturin; see [docs/python.md](docs/python.md).
+
 ## 0.4.3 (2026-11-23)
 
 std gains list and text helpers, and `matchElse`. A document that imports `std` with `Import*` and defines one of the new names
