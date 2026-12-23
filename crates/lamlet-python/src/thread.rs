@@ -31,7 +31,10 @@ unsafe impl<T> Sync for ThreadBound<T> {}
 
 impl<T> ThreadBound<T> {
     pub(crate) fn new(value: T) -> Self {
-        ThreadBound { owner: thread::current().id(), value: ManuallyDrop::new(RefCell::new(value)) }
+        ThreadBound {
+            owner: thread::current().id(),
+            value: ManuallyDrop::new(RefCell::new(value)),
+        }
     }
 
     pub(crate) fn borrow(&self) -> Result<Ref<'_, T>, WrongThread> {

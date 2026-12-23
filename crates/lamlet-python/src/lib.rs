@@ -1,8 +1,9 @@
 //! Python bindings for Lamlet's embedding surface.
 
+mod api;
 mod error;
-mod probe;
 mod thread;
+mod value;
 
 use pyo3::prelude::*;
 
@@ -10,6 +11,10 @@ use pyo3::prelude::*;
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     error::register(module)?;
-    module.add_class::<probe::Probe>()?;
+    module.add_class::<api::PyEngine>()?;
+    module.add_class::<api::PyDocument>()?;
+    module.add_class::<api::PyInstance>()?;
+    module.add_function(wrap_pyfunction!(api::py_compile, module)?)?;
+    module.add_function(wrap_pyfunction!(api::py_render, module)?)?;
     Ok(())
 }
