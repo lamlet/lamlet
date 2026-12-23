@@ -4,10 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lamlet::embed::{self, SourceFile, Value};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyString, PyTuple};
 
 use crate::error::{lamlet_error, thread_error};
+use crate::limits::PyLimits;
 use crate::thread::{ThreadBound, WrongThread};
 use crate::value::{python_to_value, value_to_python};
 
@@ -29,15 +31,57 @@ fn default_engine() -> Rc<embed::Engine> {
 
 #[derive(Default)]
 struct EngineState {
+    packages: Vec<embed::PackageSource>,
+    static_limits: Option<embed::Limits>,
+    default_limits: Option<embed::Limits>,
     snapshot: Option<Rc<embed::Engine>>,
 }
 
 impl EngineState {
     fn snapshot(&mut self) -> Rc<embed::Engine> {
-        self.snapshot
-            .get_or_insert_with(|| Rc::new(embed::Engine::new()))
-            .clone()
+        if self.snapshot.is_none() {
+            let mut engine = embed::Engine::new();
+            let mut resolver = embed::MemoryResolver::new();
+            for package in &self.packages {
+                resolver.add_package(package.clone());
+            }
+            engine.set_resolver(resolver);
+            if let Some(limits) = &self.static_limits {
+                engine.options_mut().static_limits = limits.clone();
+            }
+            if let Some(limits) = &self.default_limits {
+                *engine.limits_mut() = limits.clone();
+            }
+            self.snapshot = Some(Rc::new(engine));
+        }
+        self.snapshot.clone().expect("snapshot was just set")
     }
+}
+
+fn valid_package_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn parse_exports(exports: Option<&Bound<'_, PyAny>>) -> PyResult<embed::Exports> {
+    let Some(exports) = exports else {
+        return Ok(embed::Exports::All);
+    };
+    if exports.cast::<PyString>().is_ok() {
+        return Err(PyTypeError::new_err(
+            "exports must be an iterable of names, not a string",
+        ));
+    }
+    let mut names = Vec::new();
+    for item in exports.try_iter()? {
+        let item = item?;
+        let name = item
+            .extract::<String>()
+            .map_err(|_| PyTypeError::new_err("export names must be strings"))?;
+        names.push(name);
+    }
+    Ok(embed::Exports::Names(names))
 }
 
 pub(crate) struct DocumentCore {
@@ -103,6 +147,48 @@ impl PyEngine {
         let snapshot = thread(py, self.state.borrow_mut())?.snapshot();
         compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME))
     }
+
+    #[pyo3(signature = (name, source, *, exports=None))]
+    fn add_package(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        source: &str,
+        exports: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let mut state = thread(py, self.state.borrow_mut())?;
+        if !valid_package_name(name) {
+            return Err(PyTypeError::new_err(format!(
+                "package name {name:?} is not a Lamlet identifier"
+            )));
+        }
+        let exports = parse_exports(exports)?;
+        state.packages.push(embed::PackageSource {
+            name: name.to_owned(),
+            version: "0".into(),
+            file_name: format!("<{name}>"),
+            source: source.to_owned(),
+            exports,
+        });
+        state.snapshot = None;
+        Ok(())
+    }
+
+    #[pyo3(signature = (limits,))]
+    fn set_static_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
+        let mut state = thread(py, self.state.borrow_mut())?;
+        state.static_limits = Some(limits.to_embed());
+        state.snapshot = None;
+        Ok(())
+    }
+
+    #[pyo3(signature = (limits,))]
+    fn set_default_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
+        let mut state = thread(py, self.state.borrow_mut())?;
+        state.default_limits = Some(limits.to_embed());
+        state.snapshot = None;
+        Ok(())
+    }
 }
 
 /// A checked Lamlet document.
@@ -152,12 +238,73 @@ impl PyInstance {
         let values = args
             .iter()
             .enumerate()
-            .map(|(index, arg)| python_to_value(&arg, &format!("argument {}", index + 1)))
+            .map(|(index, arg)| python_to_value(py, &arg, &format!("argument {}", index + 1)))
             .collect::<PyResult<Vec<Value>>>()?;
         let value = instance
             .call(&binding, values)
             .map_err(|error| lamlet_error(py, error))?;
         value_to_python(py, &value, &format!("result of `{name}`"))
+    }
+
+    fn render(&self, py: Python<'_>) -> PyResult<String> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        let InstanceCore { doc, instance } = &mut *core;
+        doc.doc
+            .render_with(instance, embed::text)
+            .map_err(|error| lamlet_error(py, error))
+    }
+
+    #[pyo3(signature = (key, value))]
+    fn set_input(&self, py: Python<'_>, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        let value = python_to_value(py, value, &format!("input `{key}`"))?;
+        core.instance
+            .set_input(key, value)
+            .map_err(|error| lamlet_error(py, error))?;
+        Ok(())
+    }
+
+    #[pyo3(signature = (key,))]
+    fn remove_input(&self, py: Python<'_>, key: &str) -> PyResult<()> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        core.instance.remove_input(key);
+        Ok(())
+    }
+
+    #[pyo3(signature = (unix_seconds,))]
+    fn set_time(&self, py: Python<'_>, unix_seconds: i64) -> PyResult<()> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        core.instance.set_time(unix_seconds);
+        Ok(())
+    }
+
+    fn reset(&self, py: Python<'_>) -> PyResult<()> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        core.instance.reset();
+        Ok(())
+    }
+
+    fn evaluate(&self, py: Python<'_>) -> PyResult<Vec<(u32, Py<PyAny>)>> {
+        let values = {
+            let mut core = thread(py, self.core.borrow_mut())?;
+            core.instance
+                .evaluate()
+                .map_err(|error| lamlet_error(py, error))?
+        };
+        values
+            .into_iter()
+            .map(|(index, value)| {
+                let value = value_to_python(py, &value, &format!("region {index}"))?;
+                Ok((index, value))
+            })
+            .collect()
+    }
+
+    #[pyo3(signature = (limits,))]
+    fn set_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
+        let mut core = thread(py, self.core.borrow_mut())?;
+        core.instance.set_limits(limits.to_embed());
+        Ok(())
     }
 }
 

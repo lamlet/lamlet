@@ -490,3 +490,21 @@ fn testing_checks_expect_lines() {
     let both = "expect: 1\nexpect-error: type: x\n";
     assert_eq!(Expectations::parse(both).unwrap_err(), "a document cannot combine expect and expect-error lines");
 }
+
+#[test]
+fn python_binding_generator_fixture_parity() {
+    let source = include_str!("../../lamlet-python/tests/fixtures/generator.lam");
+    let engine = Engine::new();
+    let doc = engine.check(SourceFile::new("generator.lam", source)).unwrap();
+    let mut instance = engine.instance(&doc).unwrap();
+    let file = doc.binding("file").unwrap();
+    let rows = Data::List(vec![
+        Data::Record(BTreeMap::from([("name".into(), Data::String("A".into())), ("value".into(), Data::Int(1))])),
+        Data::Record(BTreeMap::from([("name".into(), Data::String("B".into())), ("value".into(), Data::Int(2))])),
+    ]);
+    let result = instance.call(&file, vec![rows.to_value().unwrap()]).unwrap();
+    match result {
+        Value::Str(text) => assert_eq!(&*text, "const A = 1;\nconst B = 2;\n"),
+        other => panic!("expected a String, got {}", display(&other)),
+    }
+}

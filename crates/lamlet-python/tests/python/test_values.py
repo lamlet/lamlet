@@ -34,16 +34,14 @@ def test_invalid_python_values_raise_type_errors() -> None:
     with pytest.raises(TypeError, match="argument 1"):
         instance.call("echo", "\ud800")
     with pytest.raises(TypeError, match="argument 1"):
-        instance.call("echo", [1, 2])
-    with pytest.raises(TypeError, match="argument 1"):
         instance.call("echo", object())
 
 
 def test_unsupported_result_is_not_displayed() -> None:
-    instance = compile("$[Import* std]\n$[# {items} {' 1 2}]\n").instance()
-    with pytest.raises(TypeError, match="result of `items`") as raised:
-        instance.call("items")
-    assert "List" in str(raised.value)
+    instance = compile("$[Import* std]\n$[# {theType} Int]\n").instance()
+    with pytest.raises(TypeError, match="result of `theType`") as raised:
+        instance.call("theType")
+    assert "Type" in str(raised.value)
 
 
 def test_arguments_are_numbered_in_conversion_errors() -> None:
