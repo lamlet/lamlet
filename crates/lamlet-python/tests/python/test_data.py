@@ -103,6 +103,36 @@ def test_shared_lamlet_value_hits_the_conversion_budget() -> None:
         instance.call("get", None)
 
 
+def test_deep_lamlet_result_is_rejected() -> None:
+    source = (
+        "$[Import* std]\n"
+        "$[# {nest n} {!if {= n 0} {toData 1} {toData {' {nest {- n 1}}}}}]\n"
+    )
+    instance = lamlet.compile(source).instance()
+    with pytest.raises(TypeError, match="nesting exceeds") as raised:
+        instance.call("nest", 200)
+    assert "result of `nest`" in str(raised.value)
+
+
+def test_long_labels_are_bounded_in_conversion_errors() -> None:
+    instance = make_instance()
+    label = "a" * 100_000 + " "
+    with pytest.raises(TypeError, match="not a valid record field label") as raised:
+        instance.call("echo", {label: 1})
+    message = str(raised.value)
+    assert len(message) < 1_000
+    assert "a" * 1_000 not in message
+
+
+def test_long_valid_labels_round_trip() -> None:
+    instance = make_instance()
+    label = "a" * 100_000 + "b"
+    assert instance.call("echo", {label: 2}) == {label: 2}
+    result = instance.call("echo", lamlet.Variant(label, 1))
+    assert result.tag == label
+    assert result.payload == 1
+
+
 def test_variant_cycle_is_visible_to_the_collector() -> None:
     class Marker:
         pass

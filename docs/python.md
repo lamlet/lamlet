@@ -115,7 +115,8 @@ Python values are checked before conversion. `bool` is checked before `int` (Pyt
 subclass), and out-of-range integers raise `OverflowError`. Non-finite floats, lone-surrogate strings, cycles,
 nesting deeper than Lamlet's 100-level limit, unsupported Python values, invalid record labels, and invalid
 variant labels raise `TypeError`; the message names the argument index and, where there is one, the field or list
-path. Shared containers are not cycles and are converted separately.
+path. Shared containers are not cycles and are converted separately. Conversion paths are bounded: a label in an
+error shows at most 128 bytes and the whole path at most 512 bytes, with `...` marking a truncated part.
 
 Each boundary operation bounds conversion work and size: at most 1,000,000 nodes and 64 MiB of string and label
 bytes per call, input, or `evaluate()` operation. Shared Python containers and shared Lamlet values count every
@@ -123,8 +124,9 @@ time they are expanded, so an exponentially shared value raises `TypeError` inst
 
 Lamlet functions, opaque native values, and `Type` values have no Python representation in this release and raise
 `TypeError` when returned. `evaluate()` reports the same error with the region as its path. `render()` uses
-Lamlet's plain-text formatter, so a region with a type that has no text form is a `ValueMismatchError` from
-Lamlet rather than a Python conversion error.
+Lamlet's plain-text formatter for scalar values, so a region whose value has no text form is a
+`ValueMismatchError` from Lamlet rather than a Python conversion error. That error names the unsupported type
+without displaying the value.
 
 ## Errors
 

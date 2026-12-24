@@ -11,7 +11,7 @@ use pyo3::types::{PyString, PyTuple};
 use crate::error::{lamlet_error, thread_error};
 use crate::limits::PyLimits;
 use crate::thread::{ThreadBound, WrongThread};
-use crate::value::{python_to_value, value_to_python, ConversionBudget};
+use crate::value::{plain_text, python_to_value, value_to_python, ConversionBudget};
 
 const DEFAULT_FILENAME: &str = "<python>";
 
@@ -118,7 +118,7 @@ fn render_document(py: Python<'_>, core: &DocumentCore) -> PyResult<String> {
         .instance(&core.doc)
         .map_err(|error| lamlet_error(py, error))?;
     core.doc
-        .render_with(&mut instance, embed::text)
+        .render_with(&mut instance, plain_text)
         .map_err(|error| lamlet_error(py, error))
 }
 
@@ -265,7 +265,7 @@ impl PyInstance {
         let value = instance
             .call(&binding, values)
             .map_err(|error| lamlet_error(py, error))?;
-        value_to_python(py, &value, &format!("result of `{name}`"), &mut budget)
+        value_to_python(py, &value, &format!("result of `{name}`"), 1, &mut budget)
     }
 
     /// Evaluate and render this instance's document with the plain-text formatter.
@@ -273,7 +273,7 @@ impl PyInstance {
         let mut core = thread(py, self.core.borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
         doc.doc
-            .render_with(instance, embed::text)
+            .render_with(instance, plain_text)
             .map_err(|error| lamlet_error(py, error))
     }
 
@@ -327,7 +327,7 @@ impl PyInstance {
         let mut budget = ConversionBudget::new();
         let mut converted = Vec::with_capacity(values.len());
         for (index, value) in values {
-            let value = value_to_python(py, &value, &format!("region {index}"), &mut budget)?;
+            let value = value_to_python(py, &value, &format!("region {index}"), 1, &mut budget)?;
             converted.push((index, value));
         }
         Ok(converted)

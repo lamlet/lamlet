@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use lamlet::embed::{Data, Value, MAX_TYPE_DEPTH};
+use lamlet::embed::{self, Data, Region, Value, MAX_TYPE_DEPTH};
 use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
@@ -12,6 +12,10 @@ use pyo3::IntoPyObjectExt;
 /// Bound the work and memory one boundary operation may allocate while converting values.
 pub(crate) const MAX_CONVERSION_NODES: usize = 1_000_000;
 pub(crate) const MAX_CONVERSION_BYTES: usize = 64 * 1024 * 1024;
+
+/// Bound the diagnostic path and label text carried by conversion errors.
+const MAX_PATH_BYTES: usize = 512;
+const MAX_LABEL_BYTES: usize = 128;
 
 pub(crate) struct ConversionBudget {
     nodes: usize,
@@ -26,7 +30,7 @@ impl ConversionBudget {
         }
     }
 
-    fn node(&mut self, path: &str) -> PyResult<()> {
+    fn node(&mut self, path: &Path) -> PyResult<()> {
         if self.nodes == 0 {
             return Err(invalid(
                 path,
@@ -37,7 +41,7 @@ impl ConversionBudget {
         Ok(())
     }
 
-    fn bytes(&mut self, bytes: usize, path: &str) -> PyResult<()> {
+    fn bytes(&mut self, bytes: usize, path: &Path) -> PyResult<()> {
         if bytes > self.bytes {
             return Err(invalid(
                 path,
@@ -47,6 +51,100 @@ impl ConversionBudget {
         self.bytes -= bytes;
         Ok(())
     }
+}
+
+/// A conversion path kept as components and formatted only for an error. Components and the
+/// rendered path are bounded, so a long label never makes an error message unbounded.
+struct Path {
+    root: String,
+    components: Vec<Component>,
+}
+
+enum Component {
+    Index(usize),
+    Field(String),
+    Variant(String),
+}
+
+impl Path {
+    fn new(root: &str) -> Path {
+        Path {
+            root: bounded(root, MAX_PATH_BYTES),
+            components: Vec::new(),
+        }
+    }
+
+    fn push_index(&mut self, index: usize) {
+        self.components.push(Component::Index(index));
+    }
+
+    fn push_field(&mut self, label: &str) {
+        self.components
+            .push(Component::Field(bounded(label, MAX_LABEL_BYTES)));
+    }
+
+    fn push_variant(&mut self, tag: &str) {
+        self.components
+            .push(Component::Variant(bounded(tag, MAX_LABEL_BYTES)));
+    }
+
+    fn pop(&mut self) {
+        self.components.pop();
+    }
+
+    fn render(&self) -> String {
+        let mut out = String::new();
+        let mut truncated = false;
+        append_bounded(&mut out, &self.root, &mut truncated);
+        for component in &self.components {
+            if truncated {
+                break;
+            }
+            match component {
+                Component::Index(index) => {
+                    append_bounded(&mut out, &format!("[{index}]"), &mut truncated)
+                }
+                Component::Field(label) => {
+                    append_bounded(&mut out, &format!("[{label:?}]"), &mut truncated)
+                }
+                Component::Variant(tag) => {
+                    append_bounded(&mut out, &format!("#{tag}"), &mut truncated)
+                }
+            }
+        }
+        if truncated {
+            out.push_str("...");
+        }
+        out
+    }
+}
+
+fn bounded(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+fn append_bounded(out: &mut String, text: &str, truncated: &mut bool) {
+    if *truncated {
+        return;
+    }
+    let room = MAX_PATH_BYTES.saturating_sub(3).saturating_sub(out.len());
+    if text.len() <= room {
+        out.push_str(text);
+        return;
+    }
+    let mut end = room;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&text[..end]);
+    *truncated = true;
 }
 
 /// A Lamlet variant, distinct from a record dictionary.
@@ -85,6 +183,17 @@ impl Variant {
     }
 }
 
+/// The plain-text formatter for rendering: scalar values format as `embed::text` does, while a
+/// value with no text form names its type instead of displaying the whole value.
+pub(crate) fn plain_text(region: &Region, value: &Value) -> Result<String, String> {
+    match value {
+        Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
+            embed::text(region, value)
+        }
+        other => Err(format!("has no text form (a {})", other.type_name())),
+    }
+}
+
 /// Convert one Python value to a Lamlet value, naming it in conversion errors.
 pub(crate) fn python_to_value(
     py: Python<'_>,
@@ -92,9 +201,10 @@ pub(crate) fn python_to_value(
     path: &str,
     budget: &mut ConversionBudget,
 ) -> PyResult<Value> {
+    let mut path = Path::new(path);
     let mut ancestors = HashSet::new();
-    let data = python_to_data(py, value, path, 1, &mut ancestors, budget)?;
-    data.to_value().map_err(|message| invalid(path, &message))
+    let data = python_to_data(py, value, &mut path, 1, &mut ancestors, budget)?;
+    data.to_value().map_err(|message| invalid(&path, &message))
 }
 
 /// Convert a saved value or a call result back to Python.
@@ -102,8 +212,26 @@ pub(crate) fn value_to_python(
     py: Python<'_>,
     value: &Value,
     path: &str,
+    depth: usize,
     budget: &mut ConversionBudget,
 ) -> PyResult<Py<PyAny>> {
+    let mut path = Path::new(path);
+    value_to_python_at(py, value, &mut path, depth, budget)
+}
+
+fn value_to_python_at(
+    py: Python<'_>,
+    value: &Value,
+    path: &mut Path,
+    depth: usize,
+    budget: &mut ConversionBudget,
+) -> PyResult<Py<PyAny>> {
+    if depth > MAX_TYPE_DEPTH {
+        return Err(invalid(
+            path,
+            &format!("nesting exceeds the {MAX_TYPE_DEPTH}-level limit"),
+        ));
+    }
     budget.node(path)?;
     match value {
         Value::Unit => Ok(py.None()),
@@ -117,8 +245,10 @@ pub(crate) fn value_to_python(
         Value::List(values) => {
             let list = PyList::empty(py);
             for (index, value) in values.iter().enumerate() {
-                let value = value_to_python(py, &value, &format!("{path}[{index}]"), budget)?;
-                list.append(value)?;
+                path.push_index(index);
+                let converted = value_to_python_at(py, &value, path, depth + 1, budget);
+                path.pop();
+                list.append(converted?)?;
             }
             Ok(list.into_any().unbind())
         }
@@ -126,10 +256,14 @@ pub(crate) fn value_to_python(
             let dict = PyDict::new(py);
             for (label, value) in fields.iter() {
                 let label = label.as_ref();
-                let field_path = format!("{path}[{label:?}]");
-                budget.node(&field_path)?;
-                budget.bytes(label.len(), &field_path)?;
-                let value = value_to_python(py, value, &field_path, budget)?;
+                path.push_field(label);
+                let converted = (|| -> PyResult<Py<PyAny>> {
+                    budget.node(path)?;
+                    budget.bytes(label.len(), path)?;
+                    value_to_python_at(py, value, path, depth + 1, budget)
+                })();
+                path.pop();
+                let value = converted?;
                 dict.set_item(label, value)?;
             }
             Ok(dict.into_any().unbind())
@@ -137,18 +271,22 @@ pub(crate) fn value_to_python(
         Value::Variant(variant) => {
             let (tag, payload) = &**variant;
             let tag = tag.as_ref();
-            let variant_path = format!("{path}#{tag}");
-            budget.node(&variant_path)?;
-            budget.bytes(tag.len(), &variant_path)?;
-            let payload = value_to_python(py, payload, &variant_path, budget)?;
-            Ok(Py::new(
-                py,
-                Variant {
-                    tag: tag.to_owned(),
-                    payload,
-                },
-            )?
-            .into_any())
+            path.push_variant(tag);
+            let converted = (|| -> PyResult<Py<PyAny>> {
+                budget.node(path)?;
+                budget.bytes(tag.len(), path)?;
+                let payload = value_to_python_at(py, payload, path, depth + 1, budget)?;
+                Ok(Py::new(
+                    py,
+                    Variant {
+                        tag: tag.to_owned(),
+                        payload,
+                    },
+                )?
+                .into_any())
+            })();
+            path.pop();
+            converted
         }
         other => Err(invalid(
             path,
@@ -163,7 +301,7 @@ pub(crate) fn value_to_python(
 fn python_to_data<'py>(
     py: Python<'py>,
     value: &Bound<'py, PyAny>,
-    path: &str,
+    path: &mut Path,
     depth: usize,
     ancestors: &mut HashSet<usize>,
     budget: &mut ConversionBudget,
@@ -187,7 +325,8 @@ fn python_to_data<'py>(
     if value.is_instance_of::<PyInt>() {
         let value = value.extract::<i64>().map_err(|_| {
             PyOverflowError::new_err(format!(
-                "{path}: integer does not fit in a signed 64-bit integer"
+                "{}: integer does not fit in a signed 64-bit integer",
+                path.render()
             ))
         })?;
         return Ok(Data::Int(value));
@@ -213,16 +352,12 @@ fn python_to_data<'py>(
         if !ancestors.insert(slot) {
             return Err(invalid(path, "a list contains itself"));
         }
-        let mut items = Vec::with_capacity(list.len());
+        let mut items = Vec::new();
         for (index, item) in list.iter().enumerate() {
-            items.push(python_to_data(
-                py,
-                &item,
-                &format!("{path}[{index}]"),
-                depth + 1,
-                ancestors,
-                budget,
-            )?);
+            path.push_index(index);
+            let converted = python_to_data(py, &item, path, depth + 1, ancestors, budget);
+            path.pop();
+            items.push(converted?);
         }
         ancestors.remove(&slot);
         return Ok(Data::List(items));
@@ -240,20 +375,24 @@ fn python_to_data<'py>(
             let key = key
                 .to_str()
                 .map_err(|_| invalid(path, "a dictionary key contains a lone surrogate"))?;
-            let item_path = format!("{path}[{key:?}]");
-            if !is_label(key) {
-                return Err(invalid(
-                    &item_path,
-                    &format!("`{key}` is not a valid record field label"),
-                ));
-            }
-            budget.node(&item_path)?;
-            budget.bytes(key.len(), &item_path)?;
-            let key = key.to_owned();
-            fields.insert(
-                key,
-                python_to_data(py, &item, &item_path, depth + 1, ancestors, budget)?,
-            );
+            path.push_field(key);
+            let converted = (|| -> PyResult<Data> {
+                budget.node(path)?;
+                budget.bytes(key.len(), path)?;
+                if !is_label(key) {
+                    return Err(invalid(
+                        path,
+                        &format!(
+                            "`{}` is not a valid record field label",
+                            bounded(key, MAX_LABEL_BYTES)
+                        ),
+                    ));
+                }
+                python_to_data(py, &item, path, depth + 1, ancestors, budget)
+            })();
+            path.pop();
+            let value = converted?;
+            fields.insert(key.to_owned(), value);
         }
         ancestors.remove(&slot);
         return Ok(Data::Record(fields));
@@ -263,29 +402,30 @@ fn python_to_data<'py>(
         if !ancestors.insert(slot) {
             return Err(invalid(path, "a variant contains itself"));
         }
-        let (tag, payload) = {
-            let variant = variant.borrow();
-            (variant.tag.clone(), variant.payload.clone_ref(py))
-        };
-        if !is_label(&tag) {
-            return Err(invalid(
-                path,
-                &format!("`{tag}` is not a valid variant alternative label"),
-            ));
-        }
-        let payload_path = format!("{path}#{tag}");
-        budget.node(&payload_path)?;
-        budget.bytes(tag.len(), &payload_path)?;
-        let payload = python_to_data(
-            py,
-            payload.bind(py),
-            &payload_path,
-            depth + 1,
-            ancestors,
-            budget,
-        )?;
+        let variant = variant.borrow();
+        let tag = variant.tag.as_str();
+        path.push_variant(tag);
+        let converted = (|| -> PyResult<Data> {
+            budget.node(path)?;
+            budget.bytes(tag.len(), path)?;
+            if !is_label(tag) {
+                return Err(invalid(
+                    path,
+                    &format!(
+                        "`{}` is not a valid variant alternative label",
+                        bounded(tag, MAX_LABEL_BYTES)
+                    ),
+                ));
+            }
+            let payload = variant.payload.clone_ref(py);
+            let payload = python_to_data(py, payload.bind(py), path, depth + 1, ancestors, budget)?;
+            Ok(Data::Variant(tag.to_owned(), Box::new(payload)))
+        })();
+        path.pop();
+        drop(variant);
+        let converted = converted?;
         ancestors.remove(&slot);
-        return Ok(Data::Variant(tag, Box::new(payload)));
+        return Ok(converted);
     }
     let ty = value
         .get_type()
@@ -303,17 +443,23 @@ fn is_label(label: &str) -> bool {
         Some(c) if c.is_alphabetic() || c == '_' => {}
         _ => return false,
     }
-    let rest: Vec<char> = chars.collect();
-    rest.iter().enumerate().all(|(index, c)| {
-        c.is_alphanumeric()
-            || *c == '_'
-            || (*c == '-'
-                && rest
-                    .get(index + 1)
-                    .is_some_and(|next| next.is_alphanumeric() || *next == '_'))
-    })
+    let mut chars = chars.peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' {
+            continue;
+        }
+        if c == '-'
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_alphanumeric() || *next == '_')
+        {
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
-fn invalid(path: &str, message: &str) -> PyErr {
-    PyTypeError::new_err(format!("{path}: {message}"))
+fn invalid(path: &Path, message: &str) -> PyErr {
+    PyTypeError::new_err(format!("{}: {message}", path.render()))
 }

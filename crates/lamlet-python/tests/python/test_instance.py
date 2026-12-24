@@ -46,6 +46,17 @@ def test_evaluate_rejects_a_value_without_python_form() -> None:
         instance.evaluate()
 
 
+def test_render_error_does_not_display_the_value() -> None:
+    doc = lamlet.compile("$[Import* std]\n$[# r {' \"SECRET\" \"SECRET\"}]\n$r\n")
+    with pytest.raises(lamlet.ValueMismatchError, match="has no text form") as document:
+        doc.render()
+    assert "SECRET" not in str(document.value)
+    instance = doc.instance()
+    with pytest.raises(lamlet.ValueMismatchError, match="has no text form") as evaluated:
+        instance.render()
+    assert "SECRET" not in str(evaluated.value)
+
+
 def test_input_conversion_names_the_input() -> None:
     instance = lamlet.compile(TIME_SOURCE).instance()
     with pytest.raises(TypeError, match="input `std.time`"):
