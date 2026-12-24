@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import pytest
 
 import lamlet
@@ -75,3 +78,40 @@ def test_bad_keys_and_labels_are_rejected() -> None:
         instance.call("echo", {"bad key": 1})
     with pytest.raises(TypeError, match="not a valid variant alternative label"):
         instance.call("echo", lamlet.Variant("bad label", 1))
+    with pytest.raises(TypeError, match=r'argument 1\[0\]\["bad key"\]'):
+        instance.call("echo", [{"bad key": 1}])
+    with pytest.raises(TypeError, match=r"argument 1\[0\]"):
+        instance.call("echo", [lamlet.Variant("bad label", 1)])
+
+
+def test_shared_expansion_hits_the_conversion_budget() -> None:
+    instance = make_instance()
+    value: object = 0
+    for _ in range(30):
+        value = [value, value]
+    with pytest.raises(TypeError, match="conversion exceeds"):
+        instance.call("echo", value)
+
+
+def test_shared_lamlet_value_hits_the_conversion_budget() -> None:
+    lines = ["$[Import* std]", "$[# a0 1]"]
+    for index in range(1, 21):
+        lines.append(f"$[# a{index} {{' a{index - 1} a{index - 1}}}]")
+    lines.append("$[# {get ignored} a20]")
+    instance = lamlet.compile("\n".join(lines) + "\n").instance()
+    with pytest.raises(TypeError, match="conversion exceeds"):
+        instance.call("get", None)
+
+
+def test_variant_cycle_is_visible_to_the_collector() -> None:
+    class Marker:
+        pass
+
+    marker = Marker()
+    marker_ref = weakref.ref(marker)
+    payload = [marker]
+    variant = lamlet.Variant("some", payload)
+    payload.append(variant)
+    del variant, payload, marker
+    gc.collect()
+    assert marker_ref() is None

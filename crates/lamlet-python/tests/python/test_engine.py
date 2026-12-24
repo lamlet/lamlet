@@ -48,6 +48,18 @@ def test_package_names_and_exports_are_validated() -> None:
         engine.add_package("pkg", "", exports=[1])
 
 
+def test_package_exports_generator_can_reenter_the_engine() -> None:
+    engine = lamlet.Engine()
+
+    def exports():
+        engine.compile("")
+        yield "helper"
+
+    engine.add_package("math_pkg", PACKAGE_ONE, exports=exports())
+    doc = engine.compile("$[Import* math_pkg]\n${helper 4}\n")
+    assert doc.render() == "5\n"
+
+
 def test_missing_package_is_a_check_error() -> None:
     with pytest.raises(lamlet.CheckError):
         lamlet.Engine().compile("$[Import* absent_package]\n")

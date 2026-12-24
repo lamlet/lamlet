@@ -117,6 +117,10 @@ nesting deeper than Lamlet's 100-level limit, unsupported Python values, invalid
 variant labels raise `TypeError`; the message names the argument index and, where there is one, the field or list
 path. Shared containers are not cycles and are converted separately.
 
+Each boundary operation bounds conversion work and size: at most 1,000,000 nodes and 64 MiB of string and label
+bytes per call, input, or `evaluate()` operation. Shared Python containers and shared Lamlet values count every
+time they are expanded, so an exponentially shared value raises `TypeError` instead of exhausting the process.
+
 Lamlet functions, opaque native values, and `Type` values have no Python representation in this release and raise
 `TypeError` when returned. `evaluate()` reports the same error with the region as its path. `render()` uses
 Lamlet's plain-text formatter, so a region with a type that has no text form is a `ValueMismatchError` from

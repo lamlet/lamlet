@@ -4,19 +4,29 @@ from typing import Any
 __version__: str
 
 class SourceLocation:
-    file: str
-    line: int
-    column: int
-    end_line: int
-    end_column: int
-    start: int
-    end: int
+    @property
+    def file(self) -> str: ...
+    @property
+    def line(self) -> int: ...
+    @property
+    def column(self) -> int: ...
+    @property
+    def end_line(self) -> int: ...
+    @property
+    def end_column(self) -> int: ...
+    @property
+    def start(self) -> int: ...
+    @property
+    def end(self) -> int: ...
     def __str__(self) -> str: ...
 
 class Diagnostic:
-    message: str
-    kind: str
-    location: SourceLocation | None
+    @property
+    def message(self) -> str: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def location(self) -> SourceLocation | None: ...
 
 class LamletError(Exception):
     diagnostics: list[Diagnostic]
@@ -31,12 +41,18 @@ class InternalError(LamletError): ...
 class ThreadError(LamletError): ...
 
 class Limits:
-    max_instructions: int
-    max_frames: int
-    max_stack: int
-    max_alloc_bytes: int
-    max_string_bytes: int
-    max_native_calls: int
+    @property
+    def max_instructions(self) -> int: ...
+    @property
+    def max_frames(self) -> int: ...
+    @property
+    def max_stack(self) -> int: ...
+    @property
+    def max_alloc_bytes(self) -> int: ...
+    @property
+    def max_string_bytes(self) -> int: ...
+    @property
+    def max_native_calls(self) -> int: ...
     def __init__(
         self,
         max_instructions: int | None = None,
@@ -50,8 +66,10 @@ class Limits:
     def preparation() -> Limits: ...
 
 class Variant:
-    tag: str
-    payload: Any
+    @property
+    def tag(self) -> str: ...
+    @property
+    def payload(self) -> Any: ...
     def __init__(self, tag: str, payload: Any) -> None: ...
 
 class Engine:

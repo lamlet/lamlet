@@ -74,8 +74,10 @@ makes them statically available (spec §5).
 | `crates/lamlet-cli/tests/cli.rs` (8) | Protocol, exit codes, typed JSON calls |
 | `crates/lamlet-python/tests/python` | Installed-wheel tests of the Python binding: workflow, errors, values, threads, instances, engines, and the shared generator fixture |
 
-All of them pass under both `cargo test` (debug) and `cargo test --release`. Debug builds matter here: the static
-limits (spec §7.1) are chosen so that unoptimized builds stay within a 2 MiB test-thread stack.
+The Cargo tests in the table pass under both `cargo test` (debug) and `cargo test --release`. Debug builds matter
+here: the static limits (spec §7.1) are chosen so that unoptimized builds stay within a 2 MiB test-thread stack.
+`crates/lamlet-python` is excluded from the Cargo workspace, so neither Cargo command runs the Python suite; the
+Python CI job builds and installs its wheel and runs the suite with pytest.
 
 ## Limits
 

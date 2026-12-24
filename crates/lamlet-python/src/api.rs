@@ -11,7 +11,7 @@ use pyo3::types::{PyString, PyTuple};
 use crate::error::{lamlet_error, thread_error};
 use crate::limits::PyLimits;
 use crate::thread::{ThreadBound, WrongThread};
-use crate::value::{python_to_value, value_to_python};
+use crate::value::{python_to_value, value_to_python, ConversionBudget};
 
 const DEFAULT_FILENAME: &str = "<python>";
 
@@ -159,20 +159,31 @@ impl PyEngine {
         source: &str,
         exports: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let mut state = thread(py, self.state.borrow_mut())?;
+        // Check the owner before running the arbitrary `exports` iterable, then release the borrow.
+        thread(py, self.state.borrow())?;
         if !valid_package_name(name) {
             return Err(PyTypeError::new_err(format!(
                 "package name {name:?} is not a Lamlet identifier"
             )));
         }
         let exports = parse_exports(exports)?;
-        state.packages.push(embed::PackageSource {
+        let package = embed::PackageSource {
             name: name.to_owned(),
             version: "0".into(),
             file_name: format!("<{name}>"),
             source: source.to_owned(),
             exports,
-        });
+        };
+        let mut state = thread(py, self.state.borrow_mut())?;
+        if let Some(existing) = state
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name)
+        {
+            *existing = package;
+        } else {
+            state.packages.push(package);
+        }
         state.snapshot = None;
         Ok(())
     }
@@ -243,15 +254,18 @@ impl PyInstance {
             .doc
             .binding(name)
             .map_err(|error| lamlet_error(py, error))?;
+        let mut budget = ConversionBudget::new();
         let values = args
             .iter()
             .enumerate()
-            .map(|(index, arg)| python_to_value(py, &arg, &format!("argument {}", index + 1)))
+            .map(|(index, arg)| {
+                python_to_value(py, &arg, &format!("argument {}", index + 1), &mut budget)
+            })
             .collect::<PyResult<Vec<Value>>>()?;
         let value = instance
             .call(&binding, values)
             .map_err(|error| lamlet_error(py, error))?;
-        value_to_python(py, &value, &format!("result of `{name}`"))
+        value_to_python(py, &value, &format!("result of `{name}`"), &mut budget)
     }
 
     /// Evaluate and render this instance's document with the plain-text formatter.
@@ -267,7 +281,12 @@ impl PyInstance {
     #[pyo3(signature = (key, value))]
     fn set_input(&self, py: Python<'_>, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut core = thread(py, self.core.borrow_mut())?;
-        let value = python_to_value(py, value, &format!("input `{key}`"))?;
+        let value = python_to_value(
+            py,
+            value,
+            &format!("input `{key}`"),
+            &mut ConversionBudget::new(),
+        )?;
         core.instance
             .set_input(key, value)
             .map_err(|error| lamlet_error(py, error))?;
@@ -305,13 +324,13 @@ impl PyInstance {
                 .evaluate()
                 .map_err(|error| lamlet_error(py, error))?
         };
-        values
-            .into_iter()
-            .map(|(index, value)| {
-                let value = value_to_python(py, &value, &format!("region {index}"))?;
-                Ok((index, value))
-            })
-            .collect()
+        let mut budget = ConversionBudget::new();
+        let mut converted = Vec::with_capacity(values.len());
+        for (index, value) in values {
+            let value = value_to_python(py, &value, &format!("region {index}"), &mut budget)?;
+            converted.push((index, value));
+        }
+        Ok(converted)
     }
 
     /// Set this instance's runtime limits.
