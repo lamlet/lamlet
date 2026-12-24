@@ -126,9 +126,9 @@ Lamlet functions, opaque native values, and `Type` values have no Python represe
 `TypeError` when returned. `evaluate()` reports the same error with the region as its path. `render()` uses
 Lamlet's plain-text formatter for scalar values, so a region whose value has no text form is a
 `ValueMismatchError` from Lamlet rather than a Python conversion error. That error names the unsupported type
-without displaying the value. Rendering has a cumulative 64 MiB output limit per call, covering literal
+without displaying the value. Rendering has a cumulative 64 MiB text budget per call, covering literal
 document text and the formatted text of every region; exceeding it raises `EvalError` with a `limit`
-diagnostic, and string regions are not copied while the limit is checked.
+diagnostic, and string regions are not copied while the budget is checked.
 
 ## Errors
 
@@ -176,7 +176,8 @@ static-preparation defaults. `Engine.set_static_limits(limits)` sets preparation
 `Instance.set_limits(limits)` sets one instance's budget. Limits persist across `reset()`.
 
 Exhausting a preparation budget raises `CheckError` with a `limit` diagnostic; exhausting a runtime budget raises
-`EvalError` with a `limit` diagnostic.
+`EvalError` with a `limit` diagnostic. `max_string_bytes` also bounds the standard `debug` formatter
+(`K::debugString`): it stops with `EvalError` rather than building text past the limit.
 
 ## Benchmarks
 

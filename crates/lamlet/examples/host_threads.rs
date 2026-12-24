@@ -1,7 +1,8 @@
 //! Several threads: documents are prepared on worker threads, and the results are used on the main thread.
 //!
 //! `Engine`, `Document`, and `Instance` stay on the thread that made them (they are not `Send`). Each worker
-//! builds its own engine, and results cross threads as plain Rust values: rendered `String`s and `Data`.
+//! builds its own engine, and results cross threads as plain Rust values: rendered `String`s and `Data`. The
+//! text is rendered under a bounded budget with `render_text`.
 //!
 //! `cargo run -p lamlet --example host_threads`
 
@@ -49,7 +50,7 @@ fn main() {
                 for (name, source) in chunk {
                     let prepared = match engine.check(SourceFile::new(name.clone(), source)) {
                         Ok(doc) => Prepared {
-                            text: doc.render(text).map_err(|e| e.to_string()),
+                            text: doc.render_text(1 << 20).map_err(|e| e.to_string()),
                             summary: doc.binding("summary").ok().and_then(|b| Data::from_value(&b.value).ok()),
                             name,
                         },

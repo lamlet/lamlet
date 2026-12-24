@@ -63,12 +63,12 @@ def test_render_output_is_bounded() -> None:
     document = lamlet.compile(source)
     for render in (document.render, document.instance().render):
         with pytest.raises(
-            lamlet.EvalError, match="rendered output exceeds the 67108864-byte limit"
+            lamlet.EvalError, match="text budget of 67108864 bytes exceeded"
         ) as raised:
             render()
         assert raised.value.kind == "runtime"
         assert raised.value.diagnostics[0].kind == "limit"
-    with pytest.raises(lamlet.EvalError, match="rendered output exceeds"):
+    with pytest.raises(lamlet.EvalError, match="text budget"):
         lamlet.render(source)
 
 

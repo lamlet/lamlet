@@ -46,6 +46,7 @@ let prose = doc.render(text)?;                                 // values spliced
 let mut inst = engine.instance(&doc)?;
 inst.set_input("clock", 1.25)?;                                // inputs persist between calls
 let prose = doc.render_with(&mut inst, text)?;                 // evaluates residual regions first
+let bounded = doc.render_with_text(&mut inst, 1 << 20)?;       // bounded plain text; strings are borrowed
 let curve = doc.binding("ease")?;                              // static top-level binding
 let y: f64 = inst.call_typed(&curve, (0.5,))?;                 // args checked against the binding's type
 let data = Data::from_value(&value)?;                          // plain, Send + Sync; no functions/opaques
@@ -64,6 +65,10 @@ let data = Data::from_value(&value)?;                          // plain, Send + 
 - **Conversions.** `IntoLamlet`/`FromLamlet` for `()`, `bool`, `i64`, `f64` (finite only), `String`, `Vec<T>`,
   `Option<T>` (std's `<none, some>`), `(A, B)` (std's `{first, second}`), `Value`, and `Data`. Records:
   `record().field("x", 1i64).build()?`.
+- **Rendering limits.** `render_text` and `render_with_text` render plain scalars under a cumulative text
+  budget that includes literal document text. They borrow string values while checking the budget and report a
+  value without a text form by its type alone. Exceeding the budget is an `ErrorKind::Runtime` error with a
+  `limit` diagnostic.
 - **Typed natives.** The signature comes from the closure's Rust types; arguments arrive as a tuple:
 
   ```rust

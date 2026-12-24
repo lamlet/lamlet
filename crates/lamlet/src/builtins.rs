@@ -11,7 +11,7 @@
 //! reasonable performance. Host-dependent functions with concrete signatures are native stubs instead.
 
 use crate::types::*;
-use crate::value::{display, format_float, num_cmp, List, Value};
+use crate::value::{display_within, format_float, num_cmp, List, Value};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -38,6 +38,9 @@ pub struct Intrinsic {
     pub typing: Typing,
     pub arity: usize,
     pub run: fn(&[Value]) -> R,
+    /// An implementation that receives the VM's string-size limit, for primitives whose scratch
+    /// output or traversal can grow before the VM checks the returned value.
+    pub run_bounded: Option<fn(&[Value], usize) -> R>,
 }
 
 /// A non-callable `K` constant.
@@ -84,7 +87,19 @@ fn composite_type(t: TypeDesc) -> Result<Value, String> {
 
 macro_rules! intrinsic {
     ($name:expr, $scheme:expr, $arity:expr, $run:expr) => {
-        Intrinsic { name: $name, typing: Typing::Scheme($scheme), arity: $arity, run: $run }
+        Intrinsic { name: $name, typing: Typing::Scheme($scheme), arity: $arity, run: $run, run_bounded: None }
+    };
+}
+
+macro_rules! intrinsic_bounded {
+    ($name:expr, $scheme:expr, $arity:expr, $run:expr, $bounded:expr) => {
+        Intrinsic {
+            name: $name,
+            typing: Typing::Scheme($scheme),
+            arity: $arity,
+            run: $run,
+            run_bounded: Some($bounded),
+        }
     };
 }
 
@@ -171,6 +186,7 @@ pub static INTRINSICS: &[Intrinsic] = &[
         name: "match",
         typing: Typing::Match,
         arity: 2,
+        run_bounded: None,
         run: |a| match (&a[0], &a[1]) {
             (Value::Variant(x), Value::Record(_)) => match a[1].field(&x.0) {
                 Some(h) => Ok(Outcome::Call(h.clone(), vec![x.1.clone()])),
@@ -183,6 +199,7 @@ pub static INTRINSICS: &[Intrinsic] = &[
         name: "matchElse",
         typing: Typing::MatchElse,
         arity: 3,
+        run_bounded: None,
         run: |a| match (&a[0], &a[1]) {
             (Value::Variant(x), Value::Record(_)) => match a[1].field(&x.0) {
                 Some(h) => Ok(Outcome::Call(h.clone(), vec![x.1.clone()])),
@@ -204,7 +221,19 @@ pub static INTRINSICS: &[Intrinsic] = &[
         v(Value::List(List::from_vec(s.chars().map(|c| Value::Str(Rc::from(c.to_string()))).collect())))
     }),
     intrinsic!("scalarString", "forall s:Scalar. Fn([s], String)", 1, |a| v(Value::Str(Rc::from(scalar_string(&a[0])?)))),
-    intrinsic!("debugString", "Fn([a], String)", 1, |a| v(Value::Str(Rc::from(display(&a[0]))))),
+    intrinsic_bounded!(
+        "debugString",
+        "Fn([a], String)",
+        1,
+        |a| {
+            let s = display_within(&a[0], crate::vm::Limits::default().max_string_bytes)?;
+            v(Value::Str(Rc::from(s)))
+        },
+        |a, max_bytes| {
+            let s = display_within(&a[0], max_bytes)?;
+            v(Value::Str(Rc::from(s)))
+        }
+    ),
     intrinsic!("fail", "Fn([String], a)", 1, |a| Err(str_of(&a[0])?.to_string())),
     // Type descriptors: ordinary pure functions over Type data.
     intrinsic!("listType", "Fn([Type], Type)", 1, |a| v(composite_type(TypeDesc::List(Rc::new(type_of(&a[0])?)))?)),
@@ -316,12 +345,15 @@ pub fn call_label(l: &crate::value::LabelFn, args: &[Value]) -> Result<Value, St
 }
 
 /// Execute an intrinsic.
-pub fn call(b: Builtin, args: &[Value]) -> R {
+pub fn call(b: Builtin, args: &[Value], max_string_bytes: usize) -> R {
     let info = b.info();
     if args.len() != info.arity {
         return Err(format!("K.{} expects {} arguments, got {}", info.name, info.arity, args.len()));
     }
-    (info.run)(args)
+    match info.run_bounded {
+        Some(run) => run(args, max_string_bytes),
+        None => (info.run)(args),
+    }
 }
 
 /// The type of a `K` export (intrinsics and constants alike).
@@ -797,7 +829,7 @@ mod tests {
     use super::*;
 
     fn run(name: &str, args: Vec<Value>) -> Result<Value, String> {
-        match call(Builtin::by_name(name).unwrap(), &args)? {
+        match call(Builtin::by_name(name).unwrap(), &args, crate::vm::Limits::default().max_string_bytes)? {
             Outcome::Value(v) => Ok(v),
             _ => panic!("not a value"),
         }

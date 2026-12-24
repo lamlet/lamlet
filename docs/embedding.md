@@ -81,7 +81,7 @@ let prose = doc.render_with(&mut instance, text)?;      // evaluates the documen
 ```
 
 `doc.render_text(max_bytes)` and `doc.render_with_text(&mut instance, max_bytes)` render the
-plain-text form of each region under a cumulative output limit. The limit covers literal document text as
+plain-text form of each region under a cumulative text budget. The budget covers literal document text as
 well as formatted regions; exceeding it is an `ErrorKind::Runtime` error with a `limit` diagnostic. String
 values are borrowed while the limit is checked, and a value without a text form is reported by its type
 alone.

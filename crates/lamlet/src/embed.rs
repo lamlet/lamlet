@@ -523,7 +523,7 @@ impl Document {
     }
 
     fn render_limit_error(&self, span: source::Span, max_bytes: usize) -> Error {
-        let d = Diagnostic::new(DiagKind::Limit, format!("rendered output exceeds the {max_bytes}-byte limit"), Some(span));
+        let d = Diagnostic::new(DiagKind::Limit, format!("text budget of {max_bytes} bytes exceeded"), Some(span));
         Error::new(ErrorKind::Runtime, vec![d], self.inner.sources.clone())
     }
 

@@ -111,7 +111,7 @@ fn render_text_enforces_a_limit_on_literal_text() {
     let err = doc.render_text(3).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Runtime);
     assert_eq!(err.diagnostics()[0].kind, DiagKind::Limit);
-    assert!(err.to_string().contains("3-byte limit"), "{}", err);
+    assert!(err.to_string().contains("text budget of 3 bytes exceeded"), "{}", err);
     let at = err.locations()[0].clone().unwrap();
     assert_eq!((at.file.as_str(), at.line, at.column), ("t.txt", 1, 1));
 }
@@ -314,6 +314,12 @@ fn data_refuses_functions_and_names_where_they_are() {
     fs.insert("x".to_string(), Data::Float(-0.0));
     let v = Data::Record(fs).to_value().unwrap();
     assert_eq!(display(&v), "{x: 0.0}");
+}
+
+#[test]
+fn display_escapes_strings_like_debug() {
+    let text = "a\"b'c\\d\r\n\t\0\u{7f}é\u{a0}";
+    assert_eq!(display(&Value::str(text)), format!("{:?}", text));
 }
 
 /// Every value in every passing fixture survives `Value → Data → Value` and `Data → Value → Data`.
@@ -553,8 +559,8 @@ fn python_binding_generator_fixture_parity() {
         Data::Record(BTreeMap::from([("name".into(), Data::String("B".into())), ("value".into(), Data::Int(2))])),
     ]);
     let result = instance.call(&file, vec![rows.to_value().unwrap()]).unwrap();
-    match result {
-        Value::Str(text) => assert_eq!(&*text, "const A = 1;\nconst B = 2;\n"),
-        other => panic!("expected a String, got {}", display(&other)),
+    match &result {
+        Value::Str(text) => assert_eq!(&**text, "const A = 1;\nconst B = 2;\n"),
+        other => panic!("expected a String, got {}", display(other)),
     }
 }

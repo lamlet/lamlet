@@ -14,6 +14,13 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 - `lamlet::embed::Document::render_text` and `render_with_text` for plain-text rendering with a cumulative
   output limit covering literal document text and formatted regions.
 
+### Fixed
+
+- `K::debugString` (std's `debug`) formats iteratively and stops at the string-size limit instead of building
+  the complete text first.
+- Values with deeply nested records, variants, lists, or closure captures are released iteratively, so dropping
+  the last reference cannot overflow the host stack.
+
 ## 0.4.3 (2026-11-23)
 
 std gains list and text helpers, and `matchElse`. A document that imports `std` with `Import*` and defines one of the new names
