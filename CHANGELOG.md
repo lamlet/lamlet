@@ -11,6 +11,8 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 - Python bindings in `crates/lamlet-python/` for checking and rendering Lamlet documents, calling their
   functions with scalar, list, record, and variant values, and reusing engine and instance state. The package is
   built locally with Maturin; see [docs/python.md](docs/python.md).
+- `lamlet::embed::Document::render_text` and `render_with_text` for plain-text rendering with a cumulative
+  output limit covering literal document text and formatted regions.
 
 ## 0.4.3 (2026-11-23)
 

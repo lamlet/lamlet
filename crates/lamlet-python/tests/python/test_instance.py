@@ -57,6 +57,21 @@ def test_render_error_does_not_display_the_value() -> None:
     assert "SECRET" not in str(evaluated.value)
 
 
+def test_render_output_is_bounded() -> None:
+    chunk = "a" * (512 * 1024)
+    source = f'$[Import* std]\n$[# chunk "{chunk}"]\n' + "$chunk" * 129
+    document = lamlet.compile(source)
+    for render in (document.render, document.instance().render):
+        with pytest.raises(
+            lamlet.EvalError, match="rendered output exceeds the 67108864-byte limit"
+        ) as raised:
+            render()
+        assert raised.value.kind == "runtime"
+        assert raised.value.diagnostics[0].kind == "limit"
+    with pytest.raises(lamlet.EvalError, match="rendered output exceeds"):
+        lamlet.render(source)
+
+
 def test_input_conversion_names_the_input() -> None:
     instance = lamlet.compile(TIME_SOURCE).instance()
     with pytest.raises(TypeError, match="input `std.time`"):

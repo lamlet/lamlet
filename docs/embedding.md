@@ -80,6 +80,12 @@ let prose = doc.render(text)?;                          // fails if a region nee
 let prose = doc.render_with(&mut instance, text)?;      // evaluates the document first
 ```
 
+`doc.render_text(max_bytes)` and `doc.render_with_text(&mut instance, max_bytes)` render the
+plain-text form of each region under a cumulative output limit. The limit covers literal document text as
+well as formatted regions; exceeding it is an `ErrorKind::Runtime` error with a `limit` diagnostic. String
+values are borrowed while the limit is checked, and a value without a text form is reported by its type
+alone.
+
 The formatter is where the host decides what values mean. A document can describe a picture as
 `$[% {#picture {. file "garden.png" caption "Spring"}}]`, and the host's formatter turns that variant into an
 image tag, a typesetter command, or a pause in speech. `host_text.rs` does this.

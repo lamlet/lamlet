@@ -126,7 +126,9 @@ Lamlet functions, opaque native values, and `Type` values have no Python represe
 `TypeError` when returned. `evaluate()` reports the same error with the region as its path. `render()` uses
 Lamlet's plain-text formatter for scalar values, so a region whose value has no text form is a
 `ValueMismatchError` from Lamlet rather than a Python conversion error. That error names the unsupported type
-without displaying the value.
+without displaying the value. Rendering has a cumulative 64 MiB output limit per call, covering literal
+document text and the formatted text of every region; exceeding it raises `EvalError` with a `limit`
+diagnostic, and string regions are not copied while the limit is checked.
 
 ## Errors
 

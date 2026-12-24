@@ -11,9 +11,11 @@ use pyo3::types::{PyString, PyTuple};
 use crate::error::{lamlet_error, thread_error};
 use crate::limits::PyLimits;
 use crate::thread::{ThreadBound, WrongThread};
-use crate::value::{plain_text, python_to_value, value_to_python, ConversionBudget};
+use crate::value::{python_to_value, value_to_python, ConversionBudget};
 
 const DEFAULT_FILENAME: &str = "<python>";
+/// Bound the text one render operation may produce, including literal document text.
+const MAX_RENDER_BYTES: usize = 64 * 1024 * 1024;
 
 thread_local! {
     /// The default engine of this thread, shared by `lamlet.compile` and `lamlet.render`.
@@ -118,7 +120,7 @@ fn render_document(py: Python<'_>, core: &DocumentCore) -> PyResult<String> {
         .instance(&core.doc)
         .map_err(|error| lamlet_error(py, error))?;
     core.doc
-        .render_with(&mut instance, plain_text)
+        .render_with_text(&mut instance, MAX_RENDER_BYTES)
         .map_err(|error| lamlet_error(py, error))
 }
 
@@ -273,7 +275,7 @@ impl PyInstance {
         let mut core = thread(py, self.core.borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
         doc.doc
-            .render_with(instance, plain_text)
+            .render_with_text(instance, MAX_RENDER_BYTES)
             .map_err(|error| lamlet_error(py, error))
     }
 

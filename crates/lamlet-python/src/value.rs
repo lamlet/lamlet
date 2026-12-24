@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use lamlet::embed::{self, Data, Region, Value, MAX_TYPE_DEPTH};
+use lamlet::embed::{Data, Value, MAX_TYPE_DEPTH};
 use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
@@ -180,17 +180,6 @@ impl Variant {
     /// Let Python's cyclic collector see the reference held by the payload.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.payload)
-    }
-}
-
-/// The plain-text formatter for rendering: scalar values format as `embed::text` does, while a
-/// value with no text form names its type instead of displaying the whole value.
-pub(crate) fn plain_text(region: &Region, value: &Value) -> Result<String, String> {
-    match value {
-        Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
-            embed::text(region, value)
-        }
-        other => Err(format!("has no text form (a {})", other.type_name())),
     }
 }
 

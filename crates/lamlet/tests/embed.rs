@@ -87,6 +87,56 @@ fn residual_regions_need_an_instance_to_render() {
 }
 
 #[test]
+fn render_text_matches_the_text_formatter() {
+    let e = engine();
+    let doc = e
+        .check(SourceFile::new(
+            "t.txt",
+            format!("{STUBS}$[# n [% {{leaves \"oak\"}}]]\nThe oak has $n leaves.\nAt $[% {{div n 2}}] half."),
+        ))
+        .unwrap();
+    assert_eq!(doc.render_text(10_000).unwrap(), doc.render(text).unwrap());
+
+    let runtime = e.check(SourceFile::new("r.txt", format!("{STUBS}At ${{seconds}} s."))).unwrap();
+    assert_eq!(runtime.render_text(10_000).unwrap_err().kind(), ErrorKind::Value);
+    let mut inst = e.instance(&runtime).unwrap();
+    inst.set_input("clock", 1.5).unwrap();
+    assert_eq!(runtime.render_with_text(&mut inst, 10_000).unwrap(), "At 1.5 s.");
+}
+
+#[test]
+fn render_text_enforces_a_limit_on_literal_text() {
+    let doc = Engine::new().check(SourceFile::new("t.txt", "abcd")).unwrap();
+    assert_eq!(doc.render_text(4).unwrap(), "abcd");
+    let err = doc.render_text(3).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.diagnostics()[0].kind, DiagKind::Limit);
+    assert!(err.to_string().contains("3-byte limit"), "{}", err);
+    let at = err.locations()[0].clone().unwrap();
+    assert_eq!((at.file.as_str(), at.line, at.column), ("t.txt", 1, 1));
+}
+
+#[test]
+fn render_text_enforces_a_limit_on_shared_strings() {
+    let doc = Engine::new().check(SourceFile::new("t.txt", "$[# s \"abc\"]$s$s$s$s")).unwrap();
+    assert_eq!(doc.render_text(12).unwrap(), "abcabcabcabc");
+    let err = doc.render_text(11).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.diagnostics()[0].kind, DiagKind::Limit);
+    assert!(err.locations()[0].is_some());
+}
+
+#[test]
+fn render_text_does_not_display_an_unsupported_value() {
+    let doc = Engine::new().check(SourceFile::new("t.txt", "$[# r {' \"SECRET\" \"SECRET\"}]$r")).unwrap();
+    let err = doc.render_text(1_000).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Value);
+    assert_eq!(err.diagnostics()[0].kind, DiagKind::Type);
+    assert!(err.to_string().contains("has no text form (a List)"), "{}", err);
+    assert!(!err.to_string().contains("SECRET"), "{}", err);
+}
+
+#[test]
 fn a_formatter_decides_how_non_text_values_appear() {
     let doc = engine().check(SourceFile::new("i.txt", "See $[% {#image {. path \"floor.png\" width 400}}].")).unwrap();
     assert!(doc.render(text).is_err());
