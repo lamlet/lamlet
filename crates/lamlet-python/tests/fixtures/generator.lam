@@ -1,0 +1,7 @@
+$[Import* std]
+
+$[# Row [% {Struct {' {Field "name" String} {Field "value" Int}}}]]
+
+$[# emit {: {^ {row} f"{const ${.name row} = ${.value row};}"} [% {Fn {' Row} String}]}]
+
+$[# {file rows} {concat {map rows {^ {row} {++ {emit row} "\n"}}}}]

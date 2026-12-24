@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/lamlet", "crates/lamlet-doc", "crates/lamlet-cli"]
+exclude = ["crates/lamlet-python"]
 resolver = "2"
 
 [workspace.package]

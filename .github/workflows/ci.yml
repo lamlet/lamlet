@@ -41,3 +41,49 @@ jobs:
         run: |
           deps=$(cargo tree -p lamlet-doc --edges normal,build --prefix none | tail -n +2 | grep -v '^lamlet v' || true)
           if [ -n "$deps" ]; then echo "lamlet-doc must depend only on lamlet, not on:"; echo "$deps"; exit 1; fi
+      - name: Python binding versions match lamlet
+        run: python3 crates/lamlet-python/check_version.py
+
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build and test the wheel
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.17,<2"
+          cd crates/lamlet-python
+          maturin build --release --locked --out dist
+          python -m venv /tmp/lamlet-venv
+          /tmp/lamlet-venv/bin/python -m pip install dist/*.whl "pytest>=8"
+          cd /
+          /tmp/lamlet-venv/bin/python -m pytest -q "$GITHUB_WORKSPACE/crates/lamlet-python/tests/python"
+          /tmp/lamlet-venv/bin/python "$GITHUB_WORKSPACE/crates/lamlet-python/examples/emit_constants.py" > /dev/null
+          /tmp/lamlet-venv/bin/python "$GITHUB_WORKSPACE/crates/lamlet-python/examples/check_generated.py" > /dev/null
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build and install the source distribution
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.17,<2"
+          cd crates/lamlet-python
+          maturin sdist --out dist
+          python -m venv /tmp/lamlet-sdist
+          /tmp/lamlet-sdist/bin/python -m pip install dist/lamlet-*.tar.gz
+          cd /
+          /tmp/lamlet-sdist/bin/python -c 'import lamlet; assert lamlet.render("$[Import* std]\n${+ 1 2}\n") == "3\n"'

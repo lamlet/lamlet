@@ -4,6 +4,9 @@ This guide is for a Rust program (a *host*) that uses Lamlet documents: it check
 computed values, calls their functions, and gives them functions of its own. Everything here is in one module,
 `lamlet::embed`. The rest of the crate is internal and may change between minor versions.
 
+The Python binding in `crates/lamlet-python/` exposes this embedding surface to Python; see
+[python.md](python.md).
+
 Four complete programs accompany this guide in `crates/lamlet/examples/`. They check their own output and run
 in CI:
 
@@ -76,6 +79,12 @@ their usual form, and fails on anything else.
 let prose = doc.render(text)?;                          // fails if a region needs the runtime
 let prose = doc.render_with(&mut instance, text)?;      // evaluates the document first
 ```
+
+`doc.render_text(max_bytes)` and `doc.render_with_text(&mut instance, max_bytes)` render the
+plain-text form of each region under a cumulative text budget. The budget covers literal document text as
+well as formatted regions; exceeding it is an `ErrorKind::Runtime` error with a `limit` diagnostic. String
+values are borrowed while the limit is checked, and a value without a text form is reported by its type
+alone.
 
 The formatter is where the host decides what values mean. A document can describe a picture as
 `$[% {#picture {. file "garden.png" caption "Spring"}}]`, and the host's formatter turns that variant into an

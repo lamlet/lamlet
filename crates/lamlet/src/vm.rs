@@ -209,7 +209,7 @@ impl Vm {
         let argc = argc as usize;
         let callee_idx = self.stack.len() - argc - 1;
         let callee = self.stack[callee_idx].clone();
-        match callee {
+        match &callee {
             Value::Closure(c) => {
                 if c.code.arity as usize != argc {
                     return Err(self.rt(format!("{} expects {} arguments, got {}", c.code.name, c.code.arity, argc)));
@@ -221,21 +221,21 @@ impl Vm {
                 for _ in 0..extra {
                     self.stack.push(Value::Unit);
                 }
-                self.push_frame(Frame { closure: c, ip: 0, base: callee_idx + 1 })?;
+                self.push_frame(Frame { closure: c.clone(), ip: 0, base: callee_idx + 1 })?;
                 Ok(None)
             }
             Value::Label(l) => {
                 if l.arity() != argc {
                     return Err(self.rt(format!("this label function expects {} arguments, got {}", l.arity(), argc)));
                 }
-                let r = builtins::call_label(&l, &self.stack[callee_idx + 1..]);
+                let r = builtins::call_label(l, &self.stack[callee_idx + 1..]);
                 self.stack.truncate(callee_idx);
                 let v = r.map_err(|m| self.rt(m))?;
                 self.charge(alloc_size(&v))?;
                 Ok(Some(v))
             }
             Value::Builtin(b) => {
-                let outcome = builtins::call(b, &self.stack[callee_idx + 1..]);
+                let outcome = builtins::call(*b, &self.stack[callee_idx + 1..], self.limits.max_string_bytes);
                 self.stack.truncate(callee_idx);
                 let outcome = outcome.map_err(|m| self.rt(m))?;
                 match outcome {
@@ -260,7 +260,7 @@ impl Vm {
             Value::Native(n) => {
                 let args = self.stack.split_off(callee_idx + 1);
                 self.stack.pop();
-                self.call_native(&n, args).map(Some)
+                self.call_native(n, args).map(Some)
             }
             other => Err(self.rt(format!("a {} value is not callable", other.type_name()))),
         }

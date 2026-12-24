@@ -2,6 +2,7 @@
 //! never a crash, within an ordinary test thread's 2 MiB stack and in a debug build.
 
 use lamlet::embed::*;
+use std::rc::Rc;
 
 /// `f0 = x ↦ [x]` and `f(i) = x ↦ f(i-1)(f(i-1)(x))`: binding `i` has a type `2^i` levels deep.
 fn doubling(n: usize, wrap: &str) -> String {
@@ -93,6 +94,35 @@ fn deep_host_data_is_refused() {
     let v = doc.binding("deep").unwrap().value;
     let back = Data::from_value(&v).unwrap().to_value().unwrap();
     assert_eq!(display(&back), display(&v));
+}
+
+const TREE: &str = r#"$[Type {Tree a} rollTree unrollTree {Variant {' {Field "leaf" Unit} {Field "node" {Struct {' {Field "l" Tree} {Field "v" a} {Field "r" Tree}}}}}}]"#;
+
+#[test]
+fn debug_string_stops_at_the_string_budget() {
+    let src = format!(
+        "$[Import* std]\n{TREE}\n$[# {{dbl n}} {{fold {{range 0 n}} {{rollTree {{#leaf unit}}}} {{^ {{acc i}} {{rollTree {{#node {{. l acc v i r acc}}}}}}}}}}]\n$[# {{show n}} {{debug {{dbl n}}}}]"
+    );
+    let engine = Engine::new();
+    let doc = engine.check(SourceFile::new("debug.lam", src)).unwrap();
+    let show = doc.binding("show").unwrap();
+    let mut inst = engine.instance(&doc).unwrap();
+    inst.set_limits(Limits { max_string_bytes: 1024, ..Limits::default() });
+    let err = inst.call_typed::<_, String>(&show, (30i64,)).unwrap_err();
+    assert!(err.to_string().contains("debugString output exceeds the 1024-byte limit"), "{}", err);
+}
+
+#[test]
+fn deeply_nested_values_drop_without_recursion() {
+    let mut value = Value::Unit;
+    for i in 0..100_000 {
+        value = match i % 3 {
+            0 => Value::variant("node", value),
+            1 => Value::record(vec![(Rc::from("next"), value)]),
+            _ => Value::List(List::from_vec(vec![value])),
+        };
+    }
+    drop(value);
 }
 
 #[test]

@@ -27,6 +27,7 @@ use crate::host::HostContext;
 use crate::source::{self, Segment, SourceMap};
 use crate::types::normalize_labeled;
 use crate::value::format_float;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
@@ -439,6 +440,61 @@ impl Document {
         self.render_parts(&values, format)
     }
 
+    /// Like [`Document::render`], using the plain-text form of each region and failing if the rendered
+    /// text would exceed `max_bytes`. The limit covers literal document text as well as formatted regions.
+    /// String values are borrowed rather than copied while the limit is checked, and a value without a
+    /// text form is reported by type alone.
+    pub fn render_text(&self, max_bytes: usize) -> Result<String, Error> {
+        self.render_text_parts(None, max_bytes)
+    }
+
+    /// Like [`Document::render_text`], evaluating the document in `instance` first so residual regions
+    /// have values.
+    pub fn render_with_text(&self, instance: &mut Instance, max_bytes: usize) -> Result<String, Error> {
+        let values: HashMap<u32, Value> = instance.evaluate()?.into_iter().collect();
+        self.render_text_parts(Some(&values), max_bytes)
+    }
+
+    fn render_text_parts(&self, values: Option<&HashMap<u32, Value>>, max_bytes: usize) -> Result<String, Error> {
+        let mut lines = LineWriter::with_limit(max_bytes);
+        let mut regions = self.inner.regions.iter();
+        for segment in &self.inner.segments {
+            match segment {
+                Segment::Text { span, text } => {
+                    if lines.try_text(text).is_err() {
+                        return Err(self.render_limit_error(*span, max_bytes));
+                    }
+                }
+                Segment::Comment { .. } => lines.invisible(),
+                Segment::Region { .. } => {
+                    let Some(region) = regions.next() else { break };
+                    if region.is_declaration {
+                        lines.invisible();
+                        continue;
+                    }
+                    let value = match &region.static_value {
+                        Some(value) => value,
+                        None => match values.and_then(|values| values.get(&region.index)) {
+                            Some(value) => value,
+                            None => {
+                                return Err(self.region_error_at(
+                                    region.index,
+                                    region.span,
+                                    "is evaluated at runtime; render it with `render_with`",
+                                ));
+                            }
+                        },
+                    };
+                    let text = plain_text(value).map_err(|message| self.region_error_at(region.index, region.span, &message))?;
+                    if lines.try_value(&text).is_err() {
+                        return Err(self.render_limit_error(region.span, max_bytes));
+                    }
+                }
+            }
+        }
+        Ok(lines.finish())
+    }
+
     fn render_parts(&self, values: &HashMap<u32, Value>, mut format: impl FnMut(&Region, &Value) -> Result<String, String>) -> Result<String, Error> {
         let mut lines = LineWriter::default();
         for part in self.parts() {
@@ -458,8 +514,17 @@ impl Document {
     }
 
     fn region_error(&self, region: &Region, message: &str) -> Error {
-        let d = Diagnostic::new(DiagKind::Type, format!("region {} {}", region.index, message), Some(region.span));
+        self.region_error_at(region.index, region.span, message)
+    }
+
+    fn region_error_at(&self, index: u32, span: source::Span, message: &str) -> Error {
+        let d = Diagnostic::new(DiagKind::Type, format!("region {} {}", index, message), Some(span));
         Error::new(ErrorKind::Value, vec![d], self.inner.sources.clone())
+    }
+
+    fn render_limit_error(&self, span: source::Span, max_bytes: usize) -> Error {
+        let d = Diagnostic::new(DiagKind::Limit, format!("text budget of {max_bytes} bytes exceeded"), Some(span));
+        Error::new(ErrorKind::Runtime, vec![d], self.inner.sources.clone())
     }
 
     fn location(&self, span: source::Span) -> Location {
@@ -486,6 +551,18 @@ pub fn text(_region: &Region, value: &Value) -> Result<String, String> {
     }
 }
 
+/// Plain text of a value, borrowing strings and naming an unsupported value by type alone.
+fn plain_text(value: &Value) -> Result<Cow<'_, str>, String> {
+    match value {
+        Value::Unit => Ok(Cow::Borrowed("")),
+        Value::Bool(value) => Ok(Cow::Owned(value.to_string())),
+        Value::Int(value) => Ok(Cow::Owned(value.to_string())),
+        Value::Float(value) => Ok(Cow::Owned(format_float(*value))),
+        Value::Str(value) => Ok(Cow::Borrowed(value)),
+        other => Err(format!("has no text form (a {})", other.type_name())),
+    }
+}
+
 /// Builds rendered text line by line, dropping lines that held only invisible parts and whitespace.
 #[derive(Default)]
 struct LineWriter {
@@ -493,9 +570,37 @@ struct LineWriter {
     line: String,
     invisible: bool,
     visible: bool,
+    limit: Option<usize>,
+    written: usize,
 }
 
 impl LineWriter {
+    fn with_limit(limit: usize) -> LineWriter {
+        LineWriter { limit: Some(limit), ..LineWriter::default() }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), ()> {
+        let Some(limit) = self.limit else { return Ok(()) };
+        let total = self.written.checked_add(bytes).ok_or(())?;
+        if total > limit {
+            return Err(());
+        }
+        self.written = total;
+        Ok(())
+    }
+
+    fn try_text(&mut self, text: &str) -> Result<(), ()> {
+        self.charge(text.len())?;
+        self.text(text);
+        Ok(())
+    }
+
+    fn try_value(&mut self, s: &str) -> Result<(), ()> {
+        self.charge(s.len())?;
+        self.value(s);
+        Ok(())
+    }
+
     fn text(&mut self, text: &str) {
         let mut rest = text;
         while let Some(i) = rest.find('\n') {

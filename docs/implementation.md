@@ -3,7 +3,8 @@
 This describes the code as it is. For what the language means, see [spec.md](spec.md); for why it is designed
 this way, see [rationale.md](rationale.md).
 
-The library has no dependencies. The CLI and the presentation adapter use `serde_json`.
+The library has no dependencies. The CLI and the presentation adapter use `serde_json`; the Python binding, in
+its own workspace-excluded crate, uses PyO3.
 
 ## Layout
 
@@ -19,6 +20,7 @@ The library has no dependencies. The CLI and the presentation adapter use `serde
 | `host.rs`, `package.rs` | Native registry, host context, resolver, the embedded std |
 | `embed.rs` | The embedding surface for hosts: engine, documents, instances, typed natives, `Data` (see `docs/embedding.md`) |
 | `crates/lamlet/std/std.lam` | The standard library, written in Lamlet |
+| `crates/lamlet-python` | Python bindings over `lamlet::embed` (see `docs/python.md`) |
 
 ## Pipeline
 
@@ -54,6 +56,7 @@ makes them statically available (spec §5).
 | Deterministic math, hash | Implemented and tested (bits pinned) |
 | CLI (`lamlet FILE`, `build`, `check`/`eval`/`call`/`batch`, extensions) | Implemented and tested |
 | Benchmarks (`crates/lamlet/benches/embed.rs`, `cargo bench -p lamlet --bench embed`) | Implemented; CI gates linear scaling and instruction counts |
+| Python bindings (`crates/lamlet-python`) | Implemented and tested on CPython 3.11+ (`abi3`); no Python natives yet |
 | Procedural macros, portable artifacts, multiple diagnostics, mutual recursion (of functions or types), abstract types, recursive types in native signatures | Not implemented |
 
 ## Tests
@@ -69,9 +72,12 @@ makes them statically available (spec §5).
 | `crates/lamlet/tests/fuzz.rs` (1) | Mutated fixtures through every entry point; no input may panic (`LAMLET_FUZZ_ITERS` for longer runs) |
 | `crates/lamlet/examples/host_*.rs` | Four example hosts from `docs/embedding.md`; they assert their output and run in CI |
 | `crates/lamlet-cli/tests/cli.rs` (8) | Protocol, exit codes, typed JSON calls |
+| `crates/lamlet-python/tests/python` | Installed-wheel tests of the Python binding: workflow, errors, values, threads, instances, engines, and the shared generator fixture |
 
-All of them pass under both `cargo test` (debug) and `cargo test --release`. Debug builds matter here: the static
-limits (spec §7.1) are chosen so that unoptimized builds stay within a 2 MiB test-thread stack.
+The Cargo tests in the table pass under both `cargo test` (debug) and `cargo test --release`. Debug builds matter
+here: the static limits (spec §7.1) are chosen so that unoptimized builds stay within a 2 MiB test-thread stack.
+`crates/lamlet-python` is excluded from the Cargo workspace, so neither Cargo command runs the Python suite; the
+Python CI job builds and installs its wheel and runs the suite with pytest.
 
 ## Limits
 

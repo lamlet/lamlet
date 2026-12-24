@@ -8,6 +8,7 @@ use crate::bytecode::Code;
 use crate::types::{MuDef, TypeDesc};
 use std::any::Any;
 use std::fmt;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -30,6 +31,73 @@ pub enum Value {
     Label(Rc<LabelFn>),
     Native(Rc<NativeFn>),
     Opaque(Rc<OpaqueValue>),
+}
+
+impl Drop for Value {
+    fn drop(&mut self) {
+        // Move the children of unique containers aside and release them from a flat worklist, so a deep
+        // chain of variants, records, lists, or closure captures cannot overflow the host stack.
+        let mut pending = Vec::new();
+        extract_children(self, &mut pending);
+        while let Some(mut value) = pending.pop() {
+            extract_children(&mut value, &mut pending);
+        }
+    }
+}
+
+/// Empty a uniquely owned container's children into `pending`. A shared container keeps its children;
+/// dropping it only decrements the reference count.
+fn extract_children(value: &mut Value, pending: &mut Vec<Value>) {
+    match value {
+        Value::List(list) => {
+            let mut tail = list.0.take();
+            while let Some(mut rc) = tail {
+                if let Some(cons) = Rc::get_mut(&mut rc) {
+                    let head = std::mem::replace(&mut cons.head, Value::Unit);
+                    if is_container(&head) {
+                        pending.push(head);
+                    }
+                    tail = cons.tail.0.take();
+                } else {
+                    drop(rc);
+                    break;
+                }
+            }
+        }
+        Value::Record(fields) => {
+            if let Some(fields) = Rc::get_mut(fields) {
+                for (_, child) in fields.drain(..) {
+                    if is_container(&child) {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        Value::Variant(variant) => {
+            if let Some((_, child)) = Rc::get_mut(variant) {
+                if is_container(child) {
+                    pending.push(std::mem::replace(child, Value::Unit));
+                }
+            }
+        }
+        Value::Closure(closure) => {
+            if let Some(closure) = Rc::get_mut(closure) {
+                for capture in closure.captures.drain(..) {
+                    if is_container(&capture) {
+                        pending.push(capture);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_container(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::List(_) | Value::Record(_) | Value::Variant(_) | Value::Closure(_)
+    )
 }
 
 /// Functions determined by labels in the source syntax, or by a `[Type ...]` declaration.
@@ -271,64 +339,190 @@ pub fn format_float(f: f64) -> String {
 
 /// Render a value for display (also the implementation of `K::debugString`).
 pub fn display(v: &Value) -> String {
-    let mut out = String::new();
-    write_value(&mut out, v);
-    out
+    display_within(v, usize::MAX).expect("unbounded display cannot exceed its limit")
 }
 
-fn write_value(out: &mut String, v: &Value) {
-    match v {
-        Value::Unit => out.push_str("()"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Int(n) => out.push_str(&n.to_string()),
-        Value::Float(f) => out.push_str(&format_float(*f)),
-        Value::Str(s) => out.push_str(&format!("{:?}", &**s)),
-        Value::List(l) => {
-            out.push('[');
-            for (i, x) in l.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+/// Render like [`display`], stopping before the output passes `max_bytes`. Values are traversed with an
+/// explicit worklist and every append is checked against the budget before it copies.
+pub(crate) fn display_within(v: &Value, max_bytes: usize) -> Result<String, String> {
+    let mut out = DisplayText { text: String::new(), max_bytes };
+    let mut pending = vec![DisplayTask::Value(v.clone())];
+    while let Some(task) = pending.pop() {
+        match task {
+            DisplayTask::Value(value) => match &value {
+                Value::Unit => out.push_str("()")?,
+                Value::Bool(b) => out.push_str(if *b { "true" } else { "false" })?,
+                Value::Int(n) => out.push_str(&n.to_string())?,
+                Value::Float(f) => out.push_str(&format_float(*f))?,
+                Value::Str(s) => out.push_str_debug(s)?,
+                Value::List(l) => {
+                    out.push_char('[')?;
+                    pending.push(DisplayTask::List { iter: l.iter(), first: true });
                 }
-                write_value(out, &x);
-            }
-            out.push(']');
-        }
-        Value::Record(fs) => {
-            out.push('{');
-            for (i, (n, x)) in fs.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+                Value::Record(fs) => {
+                    out.push_char('{')?;
+                    pending.push(DisplayTask::Record { fields: fs.clone(), index: 0 });
                 }
-                out.push_str(n);
-                out.push_str(": ");
-                write_value(out, x);
+                Value::Variant(x) => {
+                    out.push_char('#')?;
+                    out.push_str(&x.0)?;
+                    if !matches!(x.1, Value::Unit) {
+                        out.push_char('(')?;
+                        pending.push(DisplayTask::Text(")"));
+                        pending.push(DisplayTask::Value(x.1.clone()));
+                    }
+                }
+                Value::Type(t) => {
+                    if write!(out, "{}", t).is_err() {
+                        return Err(out.limit_error());
+                    }
+                }
+                Value::Closure(c) => {
+                    out.push_str("<function ")?;
+                    out.push_str(&c.code.name)?;
+                    out.push_char('>')?;
+                }
+                Value::Builtin(b) => {
+                    out.push_str("<primitive K.")?;
+                    out.push_str(b.name())?;
+                    out.push_char('>')?;
+                }
+                Value::Label(l) => match &**l {
+                    LabelFn::Get(n) => {
+                        out.push_str("<getter .")?;
+                        out.push_str(n)?;
+                        out.push_char('>')?;
+                    }
+                    LabelFn::Set(n) => {
+                        out.push_str("<setter .")?;
+                        out.push_str(n)?;
+                        out.push_str("=>")?;
+                    }
+                    LabelFn::Tag(n) => {
+                        out.push_str("<constructor #")?;
+                        out.push_str(n)?;
+                        out.push_char('>')?;
+                    }
+                    LabelFn::Record(_) => out.push_str("<record constructor>")?,
+                    LabelFn::List(_) => out.push_str("<list constructor>")?,
+                    LabelFn::Roll(def) => {
+                        out.push_str("<roll ")?;
+                        out.push_str(&def.name)?;
+                        out.push_char('>')?;
+                    }
+                    LabelFn::Unroll(def) => {
+                        out.push_str("<unroll ")?;
+                        out.push_str(&def.name)?;
+                        out.push_char('>')?;
+                    }
+                    LabelFn::TypeApply(def) => {
+                        out.push_str("<type constructor ")?;
+                        out.push_str(&def.name)?;
+                        out.push_char('>')?;
+                    }
+                },
+                Value::Native(n) => {
+                    out.push_str("<native ")?;
+                    out.push_str(&n.api_id)?;
+                    out.push_char('>')?;
+                }
+                Value::Opaque(o) => {
+                    out.push_str("<native value ")?;
+                    out.push_str(&o.type_id)?;
+                    out.push_char('>')?;
+                }
+            },
+            DisplayTask::Text(text) => out.push_str(text)?,
+            DisplayTask::List { mut iter, first } => match iter.next() {
+                Some(item) => {
+                    if !first {
+                        out.push_str(", ")?;
+                    }
+                    pending.push(DisplayTask::List { iter, first: false });
+                    pending.push(DisplayTask::Value(item));
+                }
+                None => out.push_char(']')?,
+            },
+            DisplayTask::Record { fields, index } => {
+                if let Some((name, child)) = fields.get(index) {
+                    let name = name.clone();
+                    let child = child.clone();
+                    if index > 0 {
+                        out.push_str(", ")?;
+                    }
+                    out.push_str(&name)?;
+                    out.push_str(": ")?;
+                    pending.push(DisplayTask::Record { fields, index: index + 1 });
+                    pending.push(DisplayTask::Value(child));
+                } else {
+                    out.push_char('}')?;
+                }
             }
-            out.push('}');
         }
-        Value::Variant(x) => {
-            out.push('#');
-            out.push_str(&x.0);
-            if !matches!(x.1, Value::Unit) {
-                out.push('(');
-                write_value(out, &x.1);
-                out.push(')');
+    }
+    Ok(out.text)
+}
+
+enum DisplayTask {
+    Value(Value),
+    Text(&'static str),
+    List { iter: ListIter, first: bool },
+    Record { fields: Rc<Vec<(Rc<str>, Value)>>, index: usize },
+}
+
+struct DisplayText {
+    text: String,
+    max_bytes: usize,
+}
+
+impl DisplayText {
+    fn limit_error(&self) -> String {
+        format!("debugString output exceeds the {}-byte limit", self.max_bytes)
+    }
+
+    fn remaining(&self) -> usize {
+        self.max_bytes.saturating_sub(self.text.len())
+    }
+
+    fn push_str(&mut self, text: &str) -> Result<(), String> {
+        if text.len() > self.remaining() {
+            return Err(self.limit_error());
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+
+    fn push_char(&mut self, c: char) -> Result<(), String> {
+        if c.len_utf8() > self.remaining() {
+            return Err(self.limit_error());
+        }
+        self.text.push(c);
+        Ok(())
+    }
+
+    /// The Debug form of a string: a quoted string whose characters are escaped like Rust's Debug,
+    /// except that a single quote is left as it is.
+    fn push_str_debug(&mut self, text: &str) -> Result<(), String> {
+        self.push_char('"')?;
+        for c in text.chars() {
+            if c == '\'' {
+                self.push_char('\'')?;
+            } else {
+                for escaped in c.escape_debug() {
+                    self.push_char(escaped)?;
+                }
             }
         }
-        Value::Type(t) => out.push_str(&t.to_string()),
-        Value::Closure(c) => out.push_str(&format!("<function {}>", c.code.name)),
-        Value::Builtin(b) => out.push_str(&format!("<primitive K.{}>", b.name())),
-        Value::Label(l) => match &**l {
-            LabelFn::Get(n) => out.push_str(&format!("<getter .{}>", n)),
-            LabelFn::Set(n) => out.push_str(&format!("<setter .{}=>", n)),
-            LabelFn::Tag(n) => out.push_str(&format!("<constructor #{}>", n)),
-            LabelFn::Record(_) => out.push_str("<record constructor>"),
-            LabelFn::List(_) => out.push_str("<list constructor>"),
-            LabelFn::Roll(def) => out.push_str(&format!("<roll {}>", def.name)),
-            LabelFn::Unroll(def) => out.push_str(&format!("<unroll {}>", def.name)),
-            LabelFn::TypeApply(def) => out.push_str(&format!("<type constructor {}>", def.name)),
-        },
-        Value::Native(n) => out.push_str(&format!("<native {}>", n.api_id)),
-        Value::Opaque(o) => out.push_str(&format!("<native value {}>", o.type_id)),
+        self.push_char('"')
+    }
+}
+
+impl fmt::Write for DisplayText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        match self.push_str(text) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(fmt::Error),
+        }
     }
 }
 

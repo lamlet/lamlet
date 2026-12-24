@@ -80,6 +80,23 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
+fn python_binding_generator_fixture_parity() {
+    let source = include_str!("../../lamlet-python/tests/fixtures/generator.lam");
+    let request = serde_json::json!({
+        "version": 1,
+        "command": "call",
+        "documents": [{
+            "name": "generator.lam",
+            "source": source,
+            "calls": [{"function": "file", "args": [[{"name": "A", "value": 1}, {"name": "B", "value": 2}]]}]
+        }]
+    });
+    let (code, j, _) = lamlet(&["batch"], Some(&request.to_string()));
+    assert_eq!(code, 0);
+    assert_eq!(j["documents"][0]["calls"][0]["value"]["data"], "const A = 1;\nconst B = 2;\n");
+}
+
+#[test]
 fn runtime_inputs_and_limits() {
     let (code, j, _) = lamlet(&["eval", &example(), "--max-instructions", "5"], None);
     assert_eq!(code, 1);

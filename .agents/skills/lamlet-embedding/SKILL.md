@@ -50,6 +50,9 @@ let a: f64 = instance.call_typed(&area, (3.0, 4.0))?;              //    Rust ar
 - **Which regions are prepared during the check:** `$name` of a static binding and `$[% e]`. Every `${...}` is
   a call and runs in an instance, even with no inputs. `doc.render` fails on those; use
   `doc.render_with(&mut instance, format)`.
+- **Bounded text:** `doc.render_text(max_bytes)` and `doc.render_with_text(&mut instance, max_bytes)` render
+  plain scalars under a cumulative budget that includes literal document text. They borrow strings while
+  checking the budget and report a value without a text form by its type alone.
 - **Text inside another file:** `SourceFile::new("chapter.md", block).at(line, 1)` makes every diagnostic name
   the line of the outer file.
 

@@ -960,8 +960,9 @@ impl<'s> Checker<'s> {
     fn static_type_with_params(&mut self, e: &Expr) -> CheckResult<TypeDesc> {
         let (t, c) = self.check_static_operand(e)?;
         self.unify_at(&t, &TYPE, e.span(), "expected a Type")?;
-        match self.s.eval_static(&c, e.span())? {
-            Value::Type(d) => Ok((*d).clone()),
+        let value = self.s.eval_static(&c, e.span())?;
+        match &value {
+            Value::Type(d) => Ok((**d).clone()),
             _ => unreachable!("a static operand of type Type evaluates to a Type"),
         }
     }
