@@ -6,6 +6,8 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ## Unreleased
 
+## 0.4.4 (2026-12-24)
+
 ### Added
 
 - Python bindings in `crates/lamlet-python/` for checking and rendering Lamlet documents, calling their
