@@ -51,7 +51,9 @@ fn cached_std_preparation_does_not_cross_input_sets() {
 fn a_missing_preparation_input_is_a_check_error() {
     let engine = config_engine();
     let source = "$[Import* std]\n$VALUE\n";
-    let err = engine.check_with(SourceFile::new("value.lam", source), &CompileInputs::new()).err().expect("missing input");
+    let err = engine
+        .check_with(SourceFile::new("value.lam", source), &CompileInputs::new())
+        .expect_err("missing input");
     assert!(err.to_string().contains("host input \"value\" is not provided"), "{}", err);
 }
 

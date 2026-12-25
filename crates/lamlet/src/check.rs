@@ -322,7 +322,9 @@ impl Session {
             if let Some(pre) = self.preloaded.remove(name) {
                 self.dependencies.push(pre.dependency);
                 self.package_inits.extend(pre.init);
-                self.native_requirements.extend(pre.requirements);
+                for (api_id, contract) in pre.requirements {
+                    self.add_native_requirement(&api_id, contract, span)?;
+                }
             }
             return Ok(p);
         }
@@ -379,6 +381,20 @@ impl Session {
         let info = Rc::new(PackageInfo { name: name.to_string(), version: src.version, def: self.fresh_def(), exports: Rc::new(exports), hash });
         self.packages.insert(name.to_string(), info.clone());
         Ok(info)
+    }
+
+    fn add_native_requirement(&mut self, api_id: &str, contract: NativeContract, span: Span) -> CheckResult<()> {
+        if let Some(existing) = self.native_requirements.get(api_id) {
+            if existing != &contract {
+                return Err(derr(
+                    DiagKind::Native,
+                    format!("native API `{}` is declared with two different contracts", api_id),
+                    span,
+                ));
+            }
+        }
+        self.native_requirements.insert(api_id.to_string(), contract);
+        Ok(())
     }
 }
 
@@ -741,40 +757,28 @@ impl<'s> Checker<'s> {
                     return Err(derr(DiagKind::Native, "recursive types in native arguments/results are not supported in v1", ty.span()));
                 }
                 let contract = (params.clone(), ret.clone(), *availability);
-                match self.s.natives.entries.get(api_id) {
-                    Some(e) => {
-                        if e.params != params || e.ret != ret {
-                            return Err(derr(
-                                DiagKind::Native,
-                                format!(
-                                    "native `{}` is registered as {} but declared as {}",
-                                    api_id,
-                                    TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
-                                    TypeDesc::Func(params.clone(), Rc::new(ret.clone()))
-                                ),
-                                *span,
-                            ));
-                        }
-                        if e.availability != *availability {
-                            return Err(derr(
-                                DiagKind::Native,
-                                format!(
-                                    "native `{}` is registered as {}; a declaration cannot change it to {}",
-                                    api_id,
-                                    e.availability.as_str(),
-                                    availability.as_str()
-                                ),
-                                *span,
-                            ));
-                        }
-                    }
-                    None => {}
-                }
-                if let Some(existing) = self.s.native_requirements.get(api_id) {
-                    if existing != &contract {
+                if let Some(e) = self.s.natives.entries.get(api_id) {
+                    if e.params != params || e.ret != ret {
                         return Err(derr(
                             DiagKind::Native,
-                            format!("native API `{}` is declared with two different contracts", api_id),
+                            format!(
+                                "native `{}` is registered as {} but declared as {}",
+                                api_id,
+                                TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
+                                TypeDesc::Func(params.clone(), Rc::new(ret.clone()))
+                            ),
+                            *span,
+                        ));
+                    }
+                    if e.availability != *availability {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "native `{}` is registered as {}; a declaration cannot change it to {}",
+                                api_id,
+                                e.availability.as_str(),
+                                availability.as_str()
+                            ),
                             *span,
                         ));
                     }
@@ -787,7 +791,7 @@ impl<'s> Checker<'s> {
                     };
                     return Err(derr(DiagKind::Native, message, *span));
                 }
-                self.s.native_requirements.insert(api_id.clone(), contract);
+                self.s.add_native_requirement(api_id, contract, *span)?;
                 let atoms = match availability {
                     Availability::Pure => 0,
                     Availability::Static => EFF_STATIC,

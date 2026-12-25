@@ -293,17 +293,21 @@ impl PyEngine {
             source: source.to_owned(),
             exports,
         };
-        let mut state = thread(py, self.state.borrow_mut())?;
-        if let Some(existing) = state
-            .packages
-            .iter_mut()
-            .find(|package| package.name == name)
+        let old_snapshot;
         {
-            *existing = package;
-        } else {
-            state.packages.push(package);
+            let mut state = thread(py, self.state.borrow_mut())?;
+            if let Some(existing) = state
+                .packages
+                .iter_mut()
+                .find(|package| package.name == name)
+            {
+                *existing = package;
+            } else {
+                state.packages.push(package);
+            }
+            old_snapshot = state.snapshot.take();
         }
-        state.snapshot = None;
+        drop(old_snapshot);
         Ok(())
     }
 
@@ -325,42 +329,64 @@ impl PyEngine {
             return Err(PyTypeError::new_err("native implementation must be callable"));
         }
         let capabilities = parse_capabilities(capabilities)?;
-        let mut state = thread(py, self.state.borrow_mut())?;
-        state.natives.retain(|native| native.api_id != api_id);
-        state.natives.push(PythonNative {
-            api_id: api_id.to_owned(),
-            version: version.to_owned(),
-            capabilities,
-            callable: function,
-        });
-        state.snapshot = None;
+        let old_native;
+        let old_snapshot;
+        {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            let index = state
+                .natives
+                .iter()
+                .position(|native| native.api_id == api_id);
+            old_native = index.map(|index| state.natives.remove(index));
+            state.natives.push(PythonNative {
+                api_id: api_id.to_owned(),
+                version: version.to_owned(),
+                capabilities,
+                callable: function,
+            });
+            old_snapshot = state.snapshot.take();
+        }
+        drop(old_native);
+        drop(old_snapshot);
         Ok(())
     }
 
     /// Require every declared native to have an implementation while checking.
     #[pyo3(signature = (require_linked,))]
     fn set_require_linked(&self, py: Python<'_>, require_linked: bool) -> PyResult<()> {
-        let mut state = thread(py, self.state.borrow_mut())?;
-        state.require_linked = require_linked;
-        state.snapshot = None;
+        let old_snapshot;
+        {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            state.require_linked = require_linked;
+            old_snapshot = state.snapshot.take();
+        }
+        drop(old_snapshot);
         Ok(())
     }
 
     /// Set the budgets used to prepare documents checked later.
     #[pyo3(signature = (limits,))]
     fn set_static_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
-        let mut state = thread(py, self.state.borrow_mut())?;
-        state.static_limits = Some(limits.to_embed());
-        state.snapshot = None;
+        let old_snapshot;
+        {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            state.static_limits = Some(limits.to_embed());
+            old_snapshot = state.snapshot.take();
+        }
+        drop(old_snapshot);
         Ok(())
     }
 
     /// Set the default runtime limits of instances created from documents checked later.
     #[pyo3(signature = (limits,))]
     fn set_default_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
-        let mut state = thread(py, self.state.borrow_mut())?;
-        state.default_limits = Some(limits.to_embed());
-        state.snapshot = None;
+        let old_snapshot;
+        {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            state.default_limits = Some(limits.to_embed());
+            old_snapshot = state.snapshot.take();
+        }
+        drop(old_snapshot);
         Ok(())
     }
 }

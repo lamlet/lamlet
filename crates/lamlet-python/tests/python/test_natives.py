@@ -295,3 +295,22 @@ def test_example_interface_checks_without_a_backend() -> None:
     engine = lamlet.Engine()
     doc = engine.compile_interface(interface)
     assert doc is not None
+
+
+def test_replacing_a_native_allows_its_finalizer_to_reenter_the_engine() -> None:
+    engine = lamlet.Engine()
+    events = []
+
+    class Reentrant:
+        def __call__(self, ctx: lamlet.NativeContext) -> int:
+            return 1
+
+        def __del__(self) -> None:
+            events.append("dropped")
+            engine.compile("The engine still works.\n")
+
+    implementation = Reentrant()
+    engine.add_native("finalizer.value", implementation)
+    del implementation
+    engine.add_native("finalizer.value", lambda ctx: 2)
+    assert events == ["dropped"]

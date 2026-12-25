@@ -15,7 +15,7 @@ use crate::value::{python_to_value, value_to_python, ConversionBudget};
 thread_local! {
     /// A Python `BaseException` (for example `KeyboardInterrupt`) raised from a native callback. The callback
     /// cannot unwind through Lamlet, so it aborts the Lamlet operation and the Python boundary re-raises this.
-    static PENDING_BASE_EXCEPTION: RefCell<Option<PyErr>> = RefCell::new(None);
+    static PENDING_BASE_EXCEPTION: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
 
 /// The context passed as the first argument to every Python native callback.

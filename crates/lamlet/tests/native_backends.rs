@@ -51,8 +51,7 @@ $[# twice {^ {x} {+ {double x} {double x}}}]
     missing.options_mut().require_linked = true;
     let err = missing
         .check(SourceFile::new("double.lam", src))
-        .err()
-        .expect("missing implementation");
+        .expect_err("missing implementation");
     assert!(err.to_string().contains("is not registered"), "{}", err);
 
     let mut present = double_engine("1");
@@ -80,8 +79,34 @@ $[Native b {Fn {'} Int} "host.impl/double" Runtime]
 "#;
     let err = engine
         .check(SourceFile::new("clash.lam", src))
-        .err()
-        .expect("conflicting contracts");
+        .expect_err("conflicting contracts");
+    assert!(
+        err.to_string().contains("two different contracts"),
+        "{}",
+        err
+    );
+}
+
+#[test]
+fn declarations_conflict_with_preloaded_package_requirements() {
+    let mut engine = Engine::new();
+    let mut resolver = MemoryResolver::new();
+    resolver.add(
+        "std",
+        r#"$[# Int K::intType]
+$[# Fn K::functionType]
+$[# String K::stringType]
+$[Native one {Fn {'} Int} "host.preloaded/one" Runtime]
+"#,
+        Exports::All,
+    );
+    engine.set_resolver(resolver);
+    let source = r#"$[Import* std]
+$[Native other {Fn {'} String} "host.preloaded/one" Runtime]
+"#;
+    let err = engine
+        .check(SourceFile::new("clash.lam", source))
+        .expect_err("conflicting preloaded contract");
     assert!(
         err.to_string().contains("two different contracts"),
         "{}",

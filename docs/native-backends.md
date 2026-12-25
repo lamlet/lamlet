@@ -57,5 +57,5 @@ engine.compile(source, compile_inputs={"size": 41})
 
 The interface is ordinary `.lam` source. A checker or language server can read the declarations, types, docs,
 and imports without a Python runtime. Static native values need the backend when they are prepared. In the
-Python binding, `Engine.compile_interface` is the interface-only check; it is also available from the CLI as
-`lamlet check` and from Rust as `Engine::check_interface`.
+Python binding, `Engine.compile_interface` is the interface-only check; in Rust it is
+`Engine::check_interface`.
