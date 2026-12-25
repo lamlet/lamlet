@@ -531,13 +531,21 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
 ## 9. Natives and host capabilities
 
 - **Declaration.** `[Native x T "api-id" A]` declares a callable whose concrete type `T` (static, fixed arity,
-  no function arguments and no recursive types in v1) and availability `A` must match the host registry
-  exactly.
+  no function arguments and no recursive types in v1) and availability `A`. A host implementation for the API
+  id must conform to the declaration; when the host also registers metadata for the id, it must match the
+  declaration exactly.
+- **Contracts.** The declaration is the contract. A backend may supply only an implementation by API id, with
+  its own version and capabilities. One API id has one contract in a program; two declarations that disagree
+  on parameters, result, or availability are an error. Linking requires an implementation for every declared
+  native API; interface-only checking does not.
 - **Effects.** `A = Runtime` or `A = Static` adds that capability to the function type. `Pure` adds nothing.
 - **Validation.** Arguments and results are checked against the declared descriptors at the boundary.
-- **Capabilities.** Named capabilities ("secrets") are granted per evaluation by the host context, and are
-  checked by the VM on every call.
+- **Capabilities.** Named capabilities ("secrets") are granted per runtime evaluation by the host context, and
+  are checked by the VM on every call. Preparation grants no capabilities.
 - **Opaque types.** `[NativeType x "id"]` declares an opaque type; its values are host handles.
+- **Preparation inputs.** A host may supply plain-data inputs to static evaluation. They are explicit,
+  immutable for one check, separate from runtime host inputs, and part of the program fingerprint. They add no
+  syntax; a `Static` or `Pure` native reads them during `[% ...]`.
 
 Native calls are synchronous and are not preempted by the VM. They count against the native-call budget.
 

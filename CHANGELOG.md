@@ -6,6 +6,35 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ## Unreleased
 
+### Added
+
+- Native declarations are contracts. `NativeRegistry::implement` and `NativeRegistry::register_implementation`
+  install an implementation by API id for a `[Native ...]` declaration, and `set_implementation` replaces an
+  implementation while keeping registered contract metadata. Two declarations for one API id must agree, and
+  implementations have versions and capabilities that contribute to the fingerprint.
+- Preparation inputs: `CompileInputs`, `Engine::check_with`, `check_source_with`, `check_document_with`, and
+  `Prelude::with_inputs` supply plain data to `Static` natives during checking. Inputs are separate from runtime
+  inputs and are part of the program fingerprint and cached `std` preparation.
+- Python native implementations: `Engine.add_native`, `NativeContext`, `Engine.compile_interface`,
+  `Engine.set_require_linked`, `compile_inputs`, and `Instance.grant`. Python callbacks can supply compile-time
+  parameters through `compile_inputs` without generating a package, and their exceptions become Lamlet
+  diagnostics (with Python `BaseException`s re-raised).
+
+### Changed
+
+- `Options::require_linked` requires a linked implementation for each native declaration; interface-only checking
+  accepts declarations without implementations.
+- A checked `Document` retains the native registry snapshot it was checked with. `Engine::instance` links against
+  the receiving engine's registry but rejects a different implementation version or capabilities for a native
+  the document uses; a document checked without an implementation must be rechecked. Interface-checked documents
+  include the retained implementations' versions and capabilities in their fingerprint.
+- Native declarations reject function-typed and recursive signature types; linking also requires every opaque
+  type used by a native signature to be registered.
+- Preparation-input identity includes recursive type bodies structurally, and bulk input construction hashes
+  the completed set once.
+- Python callback interruptions are scoped to their originating operation, so a nested operation cannot absorb
+  an outer interruption.
+
 ## 0.4.4 (2026-12-24)
 
 ### Added

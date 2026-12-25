@@ -226,3 +226,33 @@ pub(crate) fn thread_error(py: Python<'_>, message: impl Into<String>) -> PyErr 
     let _ = value.setattr("kind", "thread");
     exception
 }
+
+/// The exception for a native registration failure with no Lamlet diagnostics.
+pub(crate) fn registry_error(py: Python<'_>, message: impl Into<String>) -> PyErr {
+    let exception = RegistryError::new_err(message.into());
+    let value = exception.value(py);
+    let _ = value.setattr("diagnostics", PyList::empty(py));
+    let _ = value.setattr("kind", "registry");
+    exception
+}
+
+/// A check error with one static diagnostic, for a host-side checking restriction.
+pub(crate) fn check_error(py: Python<'_>, message: impl Into<String>) -> PyErr {
+    let message = message.into();
+    let exception = CheckError::new_err(message.clone());
+    let value = exception.value(py);
+    let diagnostics = PyList::empty(py);
+    if let Ok(diagnostic) = Py::new(
+        py,
+        Diagnostic {
+            message: message.clone(),
+            kind: "static".into(),
+            location: None,
+        },
+    ) {
+        let _ = diagnostics.append(diagnostic);
+    }
+    let _ = value.setattr("diagnostics", diagnostics);
+    let _ = value.setattr("kind", "check");
+    exception
+}

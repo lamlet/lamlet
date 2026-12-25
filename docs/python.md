@@ -1,8 +1,8 @@
 # Python bindings
 
 The package in `crates/lamlet-python/` exposes Lamlet's embedding surface to Python: check a document, prepare it,
-create instances, call its functions, and pass plain data. It uses the public `lamlet::embed` API described in
-[embedding.md](embedding.md).
+create instances, call its functions, implement natives, and pass plain data. It uses the public
+`lamlet::embed` API described in [embedding.md](embedding.md).
 
 The package is not published to PyPI. Build it locally from this repository.
 
@@ -43,8 +43,71 @@ assert instance.call("emit", "LIMIT", 41) == "const LIMIT = 42;"
 assert instance.call("emit", "SIZE", 255) == "const SIZE = 256;"
 ```
 
-`filename` is used in diagnostics; it defaults to `<python>`. `lamlet.render(source, *, filename=None)` checks and
-renders in one call.
+`filename` is used in diagnostics; it defaults to `<python>`. `lamlet.render(source, *, filename=None,
+compile_inputs=None)` checks and renders in one call.
+
+## Natives
+
+A native's contract is a Lamlet declaration; Python supplies only the implementation for its API id:
+
+```python
+SOURCE = """$[Import* std]
+$[Native limit {Fn {'} Int} "app.config/limit" Static]
+$[# LIMIT [% {limit}]]
+The limit is $LIMIT.
+"""
+
+engine = lamlet.Engine()
+engine.add_native("app.config/limit", lambda ctx: ctx.input("limit"))
+doc = engine.compile(SOURCE, compile_inputs={"limit": 41})
+assert doc.render() == "The limit is 41.\n"
+```
+
+`add_native(api_id, function, *, version="1", capabilities=None)` registers or replaces an implementation.
+Later compilations see the change; documents already compiled keep their snapshot. The callback receives a
+`NativeContext` followed by the declared Lamlet arguments. Arguments and the result use the value conversions
+below; the declaration in Lamlet supplies the types. The callback cannot change the declared availability.
+
+`NativeContext` has:
+
+| Member | Meaning |
+|---|---|
+| `stage` | `"static"` during checking, `"runtime"` while executing |
+| `api_id` | The id from the `[Native ...]` declaration |
+| `capabilities` | A `frozenset` of capabilities granted to this evaluation |
+| `input(key)` | A host input converted to Python; raises `KeyError` when absent |
+| `has_input(key)` | Whether that input is present |
+
+`compile_inputs` are the preparation inputs read by `Static` and `Pure` natives while checking. They are
+snapshotted for the compilation and must be plain data; runtime inputs set with `Instance.set_input` are
+separate. A `Runtime` native sees runtime inputs. Compilation inputs and each native's `version` are part of
+the document fingerprint, so change the version when an implementation's observable static behaviour changes.
+
+`engine.set_require_linked(True)` makes a missing implementation a `CheckError` at compile time. Otherwise
+compiling still succeeds, and creating an instance fails with `LinkError`. `Instance.grant(name)` grants a
+capability required by a native registered with `capabilities=[...]`; without it a call fails with an
+`EvalError`. Preparation grants no capabilities, so a `Static` native, or a `Pure` native used during checking,
+that requires one fails with a capability diagnostic.
+
+Python does not expose opaque native types. A document whose native signatures use `[NativeType ...]` cannot be
+linked from this binding; `set_require_linked(True)` reports the missing type registration while checking.
+
+Python exceptions raised by a callback become native-call diagnostics: a `CheckError` during preparation or an
+`EvalError` at runtime. Python `BaseException` subclasses that are not `Exception` subclasses, such as
+`KeyboardInterrupt`, are re-raised to the Python caller. A callback may call back into the engine or a document,
+but re-entering the same instance whose call is in progress raises a native error reporting that it is already
+being evaluated; it does not panic.
+
+An interruption belongs to the Python operation whose Lamlet call raised it. A nested operation on the same
+thread consumes only its own interruption and leaves the outer operation's pending exception intact.
+
+A `Static` or `Pure` callback may run more than once during one check (for example when preparing `std` falls
+back to a fresh check). It must be deterministic and free of side effects.
+
+`Engine.compile_interface(source, *, filename=None)` checks against native declarations without requiring or
+calling implementations. It is the build-time and language-server path: a static native call still fails there,
+because preparing it needs the implementation. A `Document` produced this way can be turned into an instance when
+the engine already has the implementations; the document keeps the snapshot taken at the interface check.
 
 ## Engines, documents, and instances
 
@@ -66,9 +129,10 @@ assert doc.render() == "42\n"
 `exports=None` exports every public top-level name, and an iterable exports those names explicitly. The source must
 import `std` itself when it uses `std`.
 
-Compiling captures an engine snapshot. Later `add_package`, `set_static_limits`, or `set_default_limits` calls
-affect only later compilations; existing documents keep their snapshot and continue to create instances from it.
-Deleting the Python `Engine` does not invalidate its documents.
+Compiling captures an engine snapshot. Later `add_package`, `add_native`, `set_require_linked`,
+`set_static_limits`, or `set_default_limits` calls affect only later compilations; existing documents keep their
+snapshot and continue to create instances from it. Deleting the Python `Engine` does not invalidate its
+documents.
 
 A `Document` is immutable. `Document.render()` creates a fresh instance on every call; `Document.instance()`
 returns an instance that can be reused for calls and for its own rendering.
@@ -83,13 +147,14 @@ returns an instance that can be reused for calls and for its own rendering.
 | `set_input(key, value)` | Set a host input value |
 | `remove_input(key)` | Remove a host input value |
 | `set_time(unix_seconds)` | Set the `std.time` input |
+| `grant(capability)` | Grant a capability required by native implementations |
 | `reset()` | Release package and execution state; the next call reinitializes packages |
 | `set_limits(limits)` | Set this instance's runtime budgets |
 
 Inputs, time, and limits persist across calls and across `reset()`. `reset()` clears package and execution state,
-not inputs. Setting an input only has an effect when a registered native reads that key. This
-release has no Python native callbacks; the built-in native that reads an input is `std.time` (also set by
-`set_time`). The embedding guide's `set_input` behavior is otherwise the same.
+not inputs. Setting an input only has an effect when a registered native reads that key. The built-in native
+that reads an input is `std.time` (also set by `set_time`). The embedding guide's `set_input` behavior is
+otherwise the same.
 
 `Document.render()` always uses a fresh instance, so it has no inputs. Use `instance.render()` when the document
 reads `std.time` or another input.
@@ -161,7 +226,12 @@ The missing binding, wrong arity, and wrong argument type for a concrete functio
 `Engine`, `Document`, and `Instance` handles belong to the Python thread that created them. Using one from another
 thread raises `ThreadError` before its state is touched. Create separate engines and documents on each worker
 thread instead; worker threads can each use the per-thread default engine. The binding does not release the GIL
-while Lamlet runs, so a long check or call blocks other Python threads.
+while Lamlet runs, so a long check or call blocks other Python threads. Native callbacks run with the GIL held on
+the owning thread. A callback may call back into the engine or a document; re-entering the same instance while
+its call is in progress is reported instead of panicking. A callback cannot start another check with the same
+engine while that engine is checking; use a different engine. Callbacks are stored in Rust-side snapshots, not
+in CPython's cycle collector: a callback that captures its own `Engine`, `Document`, or `Instance` forms a
+reference cycle that is not collected. Keep callbacks free of handle captures.
 
 The wheel targets GIL-enabled CPython. Free-threaded CPython is not supported yet. Keep handles on their owner
 thread: if the last Python reference is released on another thread, the binding leaks the native state rather
@@ -189,7 +259,7 @@ method, versions, and platform; timings are not gated.
 
 ## Not in this release
 
-Python native callbacks, function handles, opaque host objects, type descriptors, custom formatters, a Lamlet
-source builder, cancellation, GIL release, sharing a document between threads, and free-threaded CPython are not
-part of this release. The binding adds no Python feature to Lamlet itself; host functionality remains a native
-registered through `lamlet::embed::NativeRegistry`.
+Function handles, opaque host objects, type descriptors, custom formatters, a Lamlet source builder,
+cancellation, GIL release, sharing a document between threads, and free-threaded CPython are not part of this
+release. The binding adds no Python feature to Lamlet itself; host functionality remains a native registered
+through `lamlet::embed::NativeRegistry`.

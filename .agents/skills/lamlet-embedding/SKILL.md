@@ -97,8 +97,12 @@ engine.set_resolver(packages);          // documents: $[Import* garden] ... {lea
 ```
 
 To keep `content` too, start from `lamlet_doc::resolver()` and `add` to it. A declaration written by hand
-(`[Native leaves {Fn {' String} Int} "garden.count/leaves" Pure]`) must match the registration exactly, types and
-availability; a mismatch is a `Link` error when the instance is made.
+(`[Native leaves {Fn {' String} Int} "garden.count/leaves" Pure]`) is the contract. If the registry also has
+metadata for the id, the two must match exactly; otherwise a backend can register only an implementation with
+`NativeRegistry::implement(api_id, version, capabilities, callback)`. A missing implementation is a `Link` error
+when the instance is made. `CompileInputs` + `engine.check_with` supply plain-data preparation inputs to
+`Static`/`Pure` natives; they are separate from instance inputs and are part of the fingerprint. Preparation
+grants no capabilities. An opaque type used by a native must still be registered with `register_type`.
 
 ### Host objects
 
@@ -128,7 +132,9 @@ to `T`; `T` drops when the last handle is gone.
 `engine.check_interface(file)` checks against the natives' declarations only and never calls them, so a build
 script or CI job can check documents without the host's runtime. Register natives with bodies that are never
 called (`host_build_check.rs` uses `unreachable!`). Its one limit: a `[% ...]` that calls a native needs the
-implementation, so it fails there.
+implementation, so it fails there. A document records the native snapshot it was checked with; linking uses the
+receiving engine's registry but rejects a different implementation version or capabilities for a native the
+document uses, so changing an implementation requires rechecking.
 
 `engine.options_mut().require_linked = true` (or `lamlet check --require-linked`) fails the check on a declared
 native that is not registered, instead of at `engine.instance`.

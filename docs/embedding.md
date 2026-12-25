@@ -106,7 +106,13 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
   `doc.bindings()` lists them all.
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
-- `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives), for caches.
+- `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives, and the native
+  registry snapshot used when checking), for caches.
+- A checked `Document` records the native registry snapshot it was checked with, and its fingerprint includes
+  it. `Engine::instance` links against the receiving engine's current registry, but rejects the document unless
+  that registry provides the same implementation version and capabilities for every native the document uses.
+  A document checked without an implementation must be rechecked. An interface check retains the engine's full
+  snapshot even though checking itself uses metadata-only natives.
 
 ## 3. Instances
 
@@ -177,6 +183,9 @@ The closure gets the native context and its arguments as one tuple (`()` for non
 `Result<T, String>`, where an `Err` becomes a diagnostic naming the function and the calling line. When the
 function may run is set on the builder:
 
+A native callback may call back into the host, including the engine. It cannot start another check with the same
+`Engine` while that engine is already checking a document; use a separate `Engine` for that.
+
 | Builder | Callable | Use it for |
 |---|---|---|
 | `.pure()` | During the check (`[% ...]`) and at runtime | Deterministic functions: lookups, measurements |
@@ -200,6 +209,28 @@ engine.set_resolver(packages);
 Names come from the last part of the id: `garden.count/leaves` is `leaves`, and `make-widget` would be
 `makeWidget`. Two natives with the same name are an error.
 
+### Implementations without metadata
+
+A backend may supply only the implementation for an API id. The `[Native ...]` declaration in Lamlet source is
+then the contract:
+
+```rust
+let mut natives = NativeRegistry::new();
+natives.implement("garden.count/double", "1", vec![], |_, args| match &args[0] {
+    Value::Int(n) => Ok(Value::Int(n * 2)),
+    _ => Err("bad argument".into()),
+})?;
+```
+
+A document declares `$[Native double {Fn {' Int} Int} "garden.count/double" Runtime]`. The declaration's
+parameter, result, and availability types are used for checking and at the boundary; the implementation cannot
+change them. The implementation's version and capabilities contribute to the fingerprint. Registering a full
+`NativeEntry` still works and its metadata is checked against the declaration.
+
+`check_interface` accepts declarations without implementations. Linking an instance requires an implementation
+for every declared native API; `Options::require_linked` makes that requirement apply during checking as well.
+`NativeRegistry::set_implementation` replaces an implementation while keeping any registered contract metadata.
+
 ### Host objects
 
 A Rust value can live inside Lamlet values as an opaque handle. Lamlet can store it and pass it back, but not
@@ -215,6 +246,24 @@ natives.function("garden.tree/name", |_, (t,): (Opaque<Tree>,)| Ok(t.name.clone(
 ```
 
 `Opaque<T>` derefs to `T`. The value is dropped when the last handle, in Rust or in Lamlet, is gone.
+
+### Preparation inputs
+
+A `Static` or `Pure` native may need explicit data while checking. `CompileInputs` supplies it for one check:
+
+```rust
+let mut inputs = CompileInputs::new();
+inputs.set_input("limit", Value::Int(41)).unwrap();
+let doc = engine.check_with(SourceFile::new("config.lam", source), &inputs)?;
+```
+
+The native reads the value with `ctx.input("limit")` during static preparation. Preparation inputs must be
+plain data: functions and opaque host values are rejected. They are separate from the runtime inputs of an
+instance, and they are part of the document's fingerprint and of the cache key for prepared `std` state.
+`CompileInputs::from_inputs` builds several inputs in one step. `Engine::check` is the same as checking with no
+preparation inputs. `check_source_with` and
+`Prelude::with_inputs` are the corresponding low-level entry points. Preparation grants no capabilities, so a
+preparation-stage native that requires one fails.
 
 ## 5. Checking at build time
 

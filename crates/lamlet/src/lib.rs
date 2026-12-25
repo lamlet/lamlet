@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use host::{HostContext, NativeCtx, NativeEntry, NativeRegistry, Stage};
+pub use host::{CompileInputs, HostContext, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, Stage};
 pub use package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use value::Value;
 pub use vm::{Limits, RuntimeError};
@@ -53,8 +53,8 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Require every Native/NativeType declaration to be backed by a linked registry entry. When false,
-    /// interface-only checking accepts unresolved stubs.
+    /// Require every Native declaration to have a linked implementation and every NativeType declaration to be
+    /// registered. When false, interface-only checking accepts unresolved declarations.
     pub require_linked: bool,
     pub static_limits: Limits,
 }
@@ -136,7 +136,19 @@ pub fn check_document(
     natives: Rc<NativeRegistry>,
     options: &Options,
 ) -> Result<Document, Failure> {
-    check_source(source::SourceFile::new(name, source), resolver, natives, options)
+    check_document_with(name, source, resolver, natives, options, &CompileInputs::default())
+}
+
+/// Check (and statically prepare) a document with explicit preparation inputs.
+pub fn check_document_with(
+    name: &str,
+    source: &str,
+    resolver: Rc<dyn Resolver>,
+    natives: Rc<NativeRegistry>,
+    options: &Options,
+    inputs: &CompileInputs,
+) -> Result<Document, Failure> {
+    check_source_with(source::SourceFile::new(name, source), resolver, natives, options, inputs)
 }
 
 /// Check (and statically prepare) a document given as a source file, which may carry an origin in a larger
@@ -147,7 +159,18 @@ pub fn check_source(
     natives: Rc<NativeRegistry>,
     options: &Options,
 ) -> Result<Document, Failure> {
-    check_in(Session::new(resolver, natives, options.require_linked, options.static_limits.clone()), file)
+    check_source_with(file, resolver, natives, options, &CompileInputs::default())
+}
+
+/// Check (and statically prepare) a document with explicit preparation inputs for static natives.
+pub fn check_source_with(
+    file: source::SourceFile,
+    resolver: Rc<dyn Resolver>,
+    natives: Rc<NativeRegistry>,
+    options: &Options,
+    inputs: &CompileInputs,
+) -> Result<Document, Failure> {
+    check_in(Session::new(resolver, natives, options.require_linked, options.static_limits.clone(), inputs.context(), inputs.fingerprint()), file)
 }
 
 /// A checking session with `std` already checked, for checking many documents with the same resolver, natives,
@@ -159,7 +182,13 @@ pub struct Prelude {
 impl Prelude {
     /// `None` when `std` cannot be preloaded (it fails to check, cannot be resolved, or imports other packages).
     pub fn new(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, options: &Options) -> Option<Prelude> {
-        Session::prelude(resolver, natives, options.require_linked, options.static_limits.clone()).map(|session| Prelude { session })
+        Prelude::with_inputs(resolver, natives, options, &CompileInputs::default())
+    }
+
+    /// A prelude checked with explicit preparation inputs.
+    pub fn with_inputs(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, options: &Options, inputs: &CompileInputs) -> Option<Prelude> {
+        Session::prelude(resolver, natives, options.require_linked, options.static_limits.clone(), inputs.context(), inputs.fingerprint())
+            .map(|session| Prelude { session })
     }
 
     /// Check a document, starting from the preloaded state.
@@ -185,7 +214,14 @@ fn check_in(mut s: Session, file: source::SourceFile) -> Result<Document, Failur
         Ok(c) => c,
         Err(m) => return Err(fail(Diagnostic::new(DiagKind::Static, m, Some(span)), s)),
     };
-    let mut fp = format!("lamlet {} bytecode {} natives {:016x} source {:016x}", LANGUAGE_VERSION, bytecode::BYTECODE_VERSION, natives_fp, source_hash);
+    let mut fp = format!(
+        "lamlet {} bytecode {} natives {:016x} inputs {:016x} source {:016x}",
+        LANGUAGE_VERSION,
+        bytecode::BYTECODE_VERSION,
+        natives_fp,
+        s.static_input_fingerprint,
+        source_hash
+    );
     for (n, v, h) in &s.dependencies {
         fp.push_str(&format!(" dep {}@{}:{:016x}", n, v, h));
     }
@@ -255,14 +291,31 @@ impl Instance {
             verify(c)?;
         }
         for req in &program.native_requirements {
-            let e = natives.entries.get(&req.api_id).ok_or_else(|| {
-                Diagnostic::new(DiagKind::Native, format!("native API `{}` required by the program is not registered", req.api_id), None)
-            })?;
-            if e.params != req.params || e.ret != req.ret || e.availability != req.availability {
-                return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
+            if let Some(e) = natives.entries.get(&req.api_id) {
+                if e.params != req.params || e.ret != req.ret || e.availability != req.availability {
+                    return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
+                }
             }
-            if e.callback.is_none() {
-                return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` has no implementation", req.api_id), None));
+            for t in req.params.iter().chain(std::iter::once(&req.ret)) {
+                for id in crate::host::native_signature_types(t)
+                    .map_err(|message| Diagnostic::new(DiagKind::Native, message, None))?
+                {
+                    if !natives.types.contains_key(&*id) {
+                        return Err(Diagnostic::new(
+                            DiagKind::Native,
+                            format!("native type `{}` used by `{}` is not registered", id, req.api_id),
+                            None,
+                        ));
+                    }
+                }
+            }
+            if !natives.has_implementation(&req.api_id) {
+                let message = if natives.entries.contains_key(&req.api_id) {
+                    format!("native API `{}` has no implementation", req.api_id)
+                } else {
+                    format!("native API `{}` required by the program is not registered", req.api_id)
+                };
+                return Err(Diagnostic::new(DiagKind::Native, message, None));
             }
         }
         let mut vm = vm::Vm::new(Stage::Runtime, natives, Limits::default());
@@ -353,4 +406,3 @@ impl Instance {
         self.vm.stats
     }
 }
-

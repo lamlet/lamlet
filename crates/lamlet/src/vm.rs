@@ -120,6 +120,7 @@ impl Vm {
     pub fn fork(&self) -> Vm {
         let mut vm = Vm::new(self.stage, self.natives.clone(), self.limits.clone());
         vm.globals = self.globals.clone();
+        vm.context = self.context.clone();
         vm
     }
 
@@ -280,15 +281,15 @@ impl Vm {
             return Err(self.rt(format!("native `{}` expects {} arguments, got {}", n.name, n.params.len(), args.len())));
         }
         let natives = self.natives.clone();
-        let entry = match natives.entries.get(&n.api_id) {
-            Some(e) => e,
+        let implementation = match natives.implementation(&n.api_id) {
+            Some(i) => i,
+            None if natives.entries.contains_key(&n.api_id) => {
+                return Err(self.error(DiagKind::Native, format!("native API `{}` has no implementation in this registry", n.api_id)))
+            }
             None => return Err(self.error(DiagKind::Native, format!("native API `{}` is not linked", n.api_id))),
         };
-        let callback = match &entry.callback {
-            Some(c) => c.clone(),
-            None => return Err(self.error(DiagKind::Native, format!("native API `{}` has no implementation in this registry", n.api_id))),
-        };
-        for cap in &entry.capabilities {
+        let callback = implementation.callback().clone();
+        for cap in implementation.capabilities() {
             if !self.context.capabilities.contains(cap) {
                 return Err(self.error(DiagKind::Native, format!("native `{}` requires capability {:?}, which the host context does not grant", n.api_id, cap)));
             }

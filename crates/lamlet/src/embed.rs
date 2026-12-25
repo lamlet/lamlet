@@ -28,13 +28,14 @@ use crate::source::{self, Segment, SourceMap};
 use crate::types::normalize_labeled;
 use crate::value::format_float;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use crate::host::{opaque, NativeCtx, NativeEntry, NativeRegistry, TIME_INPUT};
+pub use crate::host::{opaque, CompileInputs, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
 pub use crate::package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use crate::source::{DiagKind, Diagnostic, Location};
 pub use crate::syntax::Availability;
@@ -188,13 +189,24 @@ pub struct Engine {
     /// `std` checked once, for full checks (`[0]`) and interface checks (`[1]`). Cleared whenever the resolver,
     /// natives, or options change, and rebuilt when the resolver's `std` source changes.
     preludes: std::cell::RefCell<[Option<CachedPrelude>; 2]>,
+    /// Set while a check is running; a native callback cannot start another check on the same engine.
+    checking: Cell<bool>,
 }
 
 struct CachedPrelude {
     std_hash: Option<u64>,
+    inputs_fingerprint: u64,
     /// `None` when `std` cannot be preloaded; checks then start fresh.
     prelude: Option<Rc<crate::Prelude>>,
     natives: Rc<NativeRegistry>,
+}
+
+struct CheckGuard<'a>(&'a Cell<bool>);
+
+impl Drop for CheckGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl Default for Engine {
@@ -212,6 +224,7 @@ impl Engine {
             options: Options::default(),
             limits: Limits::default(),
             preludes: Default::default(),
+            checking: Cell::new(false),
         }
     }
 
@@ -222,8 +235,9 @@ impl Engine {
         self
     }
 
-    /// The native registry, for registering host functions and types. Documents and instances created
-    /// earlier keep the registry they were made with.
+    /// The native registry, for registering host functions and types. Documents keep the registry snapshot
+    /// they were checked with; instances link against the engine's current registry after checking that it
+    /// matches the document's recorded implementations.
     pub fn natives_mut(&mut self) -> &mut NativeRegistry {
         *self.preludes.get_mut() = Default::default();
         Rc::make_mut(&mut self.natives)
@@ -251,55 +265,146 @@ impl Engine {
     /// The engine checks `std` once and starts every check from that state, so checking many documents does not
     /// check `std` again each time. The result is the same as checking from scratch.
     pub fn check(&self, file: SourceFile) -> Result<Document, Error> {
-        self.check_mode(file, false)
+        self.check_mode(file, false, &CompileInputs::default())
+    }
+
+    /// Check a document with explicit preparation inputs for static natives. The inputs and the natives that
+    /// read them are part of the document's fingerprint.
+    pub fn check_with(&self, file: SourceFile, inputs: &CompileInputs) -> Result<Document, Error> {
+        self.check_mode(file, false, inputs)
     }
 
     /// Check a document against native metadata only, with no implementation called and none required:
     /// the build-time check. A static region (`[% ...]`) that calls a native cannot be prepared without its
     /// implementation, so it fails this check; runtime calls check against the metadata.
     pub fn check_interface(&self, file: SourceFile) -> Result<Document, Error> {
-        self.check_mode(file, true)
+        self.check_mode(file, true, &CompileInputs::default())
     }
 
-    fn check_mode(&self, file: SourceFile, interface: bool) -> Result<Document, Error> {
+    fn check_mode(&self, file: SourceFile, interface: bool, inputs: &CompileInputs) -> Result<Document, Error> {
+        if self.checking.replace(true) {
+            let diagnostic = Diagnostic::new(
+                DiagKind::Static,
+                "cannot check with this engine while it is already checking a document",
+                None,
+            );
+            return Err(Error::new(
+                ErrorKind::Check,
+                vec![diagnostic],
+                Rc::new(SourceMap::default()),
+            ));
+        }
+        let _guard = CheckGuard(&self.checking);
         let name = file.name.clone();
         guard("checking", || {
-            let (prelude, natives, options) = self.prelude(interface);
+            let empty = CompileInputs::default();
+            let inputs = if interface { &empty } else { inputs };
+            let (prelude, natives, options) = self.prelude(interface, inputs);
             let source = file.into_source();
-            let inner = match prelude {
+            let mut inner = match prelude {
                 Some(p) => p.check(source)?,
-                None => crate::check_source(source, self.resolver.clone(), natives, &options)?,
+                None => crate::check_source_with(source, self.resolver.clone(), natives, &options, inputs)?,
             };
-            Ok(Document { inner, name })
+            if interface {
+                let fingerprint = crate::fnv1a(
+                    format!("{:016x}:{:016x}", inner.program.fingerprint, self.natives.fingerprint()).as_bytes(),
+                );
+                let program = &inner.program;
+                inner.program = Rc::new(crate::Program {
+                    entry: program.entry.clone(),
+                    n_globals: program.n_globals,
+                    package_inits: program.package_inits.clone(),
+                    native_requirements: program.native_requirements.clone(),
+                    fingerprint,
+                });
+            }
+            Ok(Document { inner, name, natives: self.natives.clone() })
         })
     }
 
     /// The preloaded `std` for full or interface checks, built on first use, with the natives and options
     /// it was built with.
-    fn prelude(&self, interface: bool) -> (Option<Rc<crate::Prelude>>, Rc<NativeRegistry>, Options) {
+    fn prelude(&self, interface: bool, inputs: &CompileInputs) -> (Option<Rc<crate::Prelude>>, Rc<NativeRegistry>, Options) {
         let options = if interface { Options { require_linked: false, ..self.options.clone() } } else { self.options.clone() };
         let std_hash = self.resolver.resolve("std").map(|p| crate::fnv1a(p.source.as_bytes()));
+        let inputs_fingerprint = inputs.fingerprint();
         let mut preludes = self.preludes.borrow_mut();
         let slot = &mut preludes[interface as usize];
-        if !matches!(slot, Some(c) if c.std_hash == std_hash) {
+        if !matches!(slot, Some(c) if c.std_hash == std_hash && c.inputs_fingerprint == inputs_fingerprint) {
             let natives = if interface { Rc::new(self.natives.interface_only()) } else { self.natives.clone() };
-            let prelude = std_hash.and_then(|_| crate::Prelude::new(self.resolver.clone(), natives.clone(), &options)).map(Rc::new);
-            *slot = Some(CachedPrelude { std_hash, prelude, natives });
+            let prelude = std_hash
+                .and_then(|_| {
+                    if interface {
+                        crate::Prelude::new(self.resolver.clone(), natives.clone(), &options)
+                    } else {
+                        crate::Prelude::with_inputs(self.resolver.clone(), natives.clone(), &options, inputs)
+                    }
+                })
+                .map(Rc::new);
+            *slot = Some(CachedPrelude { std_hash, inputs_fingerprint, prelude, natives });
         }
         let c = slot.as_ref().expect("the prelude slot was just filled");
         (c.prelude.clone(), c.natives.clone(), options)
     }
 
-    /// A new runtime instance of a checked document, linked against this engine's natives.
+    /// A new runtime instance of a checked document. Linking uses this engine's current native registry, but
+    /// requires it to match the implementation versions and capabilities recorded in the document's snapshot.
+    /// A document that was checked without an implementation must be rechecked.
     pub fn instance(&self, doc: &Document) -> Result<Instance, Error> {
         let sources = doc.inner.sources.clone();
         guard("linking", || {
             let mut inner = crate::Instance::new(doc.inner.program.clone(), self.natives.clone())
                 .map_err(|d| Error::new(ErrorKind::Link, vec![d], sources.clone()))?;
+            let link_error = |message: String| {
+                Error::new(
+                    ErrorKind::Link,
+                    vec![Diagnostic::new(DiagKind::Native, message, None)],
+                    sources.clone(),
+                )
+            };
+            for requirement in &doc.inner.program.native_requirements {
+                let expected = doc.natives.implementation(&requirement.api_id).ok_or_else(|| {
+                    link_error(format!(
+                        "document was checked without an implementation for native API `{}`; recheck it",
+                        requirement.api_id
+                    ))
+                })?;
+                let actual = self.natives.implementation(&requirement.api_id).ok_or_else(|| {
+                    link_error(format!(
+                        "native API `{}` is not implemented by this engine",
+                        requirement.api_id
+                    ))
+                })?;
+                if expected.version() != actual.version() {
+                    return Err(link_error(format!(
+                        "native API `{}` is implemented with version `{}` by this engine, but the document was checked with version `{}`; recheck the document",
+                        requirement.api_id,
+                        actual.version(),
+                        expected.version()
+                    )));
+                }
+                if !same_capabilities(expected.capabilities(), actual.capabilities()) {
+                    return Err(link_error(format!(
+                        "native API `{}` has different capabilities than when the document was checked; recheck the document",
+                        requirement.api_id
+                    )));
+                }
+            }
             inner.set_limits(self.limits.clone());
             Ok(Instance { inner, sources: sources.clone(), poisoned: false })
         })
     }
+}
+
+fn same_capabilities(left: &[String], right: &[String]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left = left.to_vec();
+    let mut right = right.to_vec();
+    left.sort();
+    right.sort();
+    left == right
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -356,6 +461,7 @@ impl fmt::Debug for Binding {
 pub struct Document {
     inner: crate::Document,
     name: String,
+    natives: Rc<NativeRegistry>,
 }
 
 impl Document {
@@ -422,7 +528,8 @@ impl Document {
         self.inner.dependencies.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect()
     }
 
-    /// Identity of the compiled program: source, dependencies, language and bytecode versions, natives.
+    /// Identity of the compiled program: source, dependencies, language and bytecode versions, natives, and
+    /// the native registry snapshot used when checking.
     pub fn fingerprint(&self) -> u64 {
         self.inner.program.fingerprint
     }

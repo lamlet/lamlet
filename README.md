@@ -26,7 +26,8 @@ own repositories, such as `lamlet-present` for narrated presentations.
 - [Quick start](docs/quick-start.md): the language in ten minutes, for readers who know functional programming.
 - [Language specification](docs/spec.md): syntax, core calculus, types, stages, errors, and the `K` boundary.
 - [Embedding guide](docs/embedding.md): using Lamlet from a Rust program, with four example hosts.
-- [Python bindings](docs/python.md): checking and rendering Lamlet documents, and calling their functions from Python.
+- [Python bindings](docs/python.md): checking and rendering Lamlet documents, calling their functions, and implementing natives from Python.
+- [Native backends](docs/native-backends.md): native contracts, Rust and Python implementations, and compile-time inputs.
 - [Host interface](docs/host.md): pure descriptions, and the contract every host follows.
 - [Naming conventions](docs/conventions.md): recommended names for code, packages, ids, files, and extensions.
 - [Design rationale](docs/rationale.md): the decisions behind the language, and the alternatives considered.

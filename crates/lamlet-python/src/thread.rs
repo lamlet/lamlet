@@ -8,6 +8,14 @@ use std::thread::{self, ThreadId};
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WrongThread;
 
+/// Why a checked access to a handle could not be made.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AccessError {
+    WrongThread,
+    /// A native callback re-entered a handle whose state is already mutably borrowed.
+    Busy,
+}
+
 /// A value that only its creating thread may touch.
 ///
 /// Lamlet's `Engine`, `Document`, and `Instance` use `Rc` and `RefCell`, so they are `!Send`. A Python
@@ -20,9 +28,11 @@ pub(crate) struct ThreadBound<T> {
     value: ManuallyDrop<RefCell<T>>,
 }
 
-// SAFETY: the inner value is reachable only through `borrow` and `borrow_mut`, which both check `owner`
-// before accessing it. The only other access is `Drop`, which drops the inner value only on the owner thread
-// and otherwise leaves it untouched. No Python callback or GIL release happens while the inner value is held.
+// SAFETY: the inner value is reachable only through accessors that check `owner` before touching it. The only
+// other access is `Drop`, which drops the inner value only on the owner thread and otherwise leaves it
+// untouched. A Python callback may run while the value is held, but every mutable access a callback can
+// re-enter uses `try_borrow_mut`; a nested borrow is reported as `Busy` instead of aliasing. Handles that hold
+// a well-behaved callback use shared borrows only, so a nested shared borrow remains valid.
 unsafe impl<T> Send for ThreadBound<T> {}
 
 // SAFETY: a shared reference exposes only `borrow`, `borrow_mut`, and `Drop`, all of which check the owner
@@ -45,6 +55,12 @@ impl<T> ThreadBound<T> {
     pub(crate) fn borrow_mut(&self) -> Result<RefMut<'_, T>, WrongThread> {
         self.check()?;
         Ok(self.value.borrow_mut())
+    }
+
+    /// Mutably borrow, reporting a re-entrant borrow instead of panicking.
+    pub(crate) fn try_borrow_mut(&self) -> Result<RefMut<'_, T>, AccessError> {
+        self.check().map_err(|_| AccessError::WrongThread)?;
+        self.value.try_borrow_mut().map_err(|_| AccessError::Busy)
     }
 
     fn check(&self) -> Result<(), WrongThread> {

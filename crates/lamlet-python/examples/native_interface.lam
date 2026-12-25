@@ -1,0 +1,6 @@
+The interface shared between Lamlet source and a Python host.
+
+$[Import* std]
+
+Fn({'}, Int). The configured limit.
+$[Native limit {Fn {'} Int} "app.config/limit" Static]

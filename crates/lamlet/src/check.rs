@@ -6,7 +6,7 @@ use crate::builtins::{self, Builtin};
 use crate::bytecode::Code;
 use crate::compile;
 use crate::core::{Core, LocalId, Step};
-use crate::host::{NativeRegistry, Stage};
+use crate::host::{HostContext, NativeRegistry, Stage};
 use crate::package::{Exports, Resolver, CORE_PACKAGE};
 use crate::source::*;
 use crate::syntax::{self, Availability, Decl, Expr, ImportKind, Item};
@@ -100,9 +100,10 @@ pub struct Session {
     pub sources: SourceMap,
     pub resolver: Rc<dyn Resolver>,
     pub natives: Rc<NativeRegistry>,
-    /// When true, every Native/NativeType declaration must be backed by a registry entry.
+    /// When true, every Native declaration must have an implementation and every NativeType must be registered.
     pub require_linked: bool,
     pub static_vm: Vm,
+    pub static_input_fingerprint: u64,
     packages: HashMap<String, Rc<PackageInfo>>,
     loading: Vec<String>,
     pub n_globals: u32,
@@ -138,12 +139,22 @@ fn derr(kind: DiagKind, msg: impl Into<String>, span: Span) -> Diagnostic {
 }
 
 impl Session {
-    pub fn new(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, require_linked: bool, static_limits: Limits) -> Session {
+    pub fn new(
+        resolver: Rc<dyn Resolver>,
+        natives: Rc<NativeRegistry>,
+        require_linked: bool,
+        static_limits: Limits,
+        static_context: HostContext,
+        static_input_fingerprint: u64,
+    ) -> Session {
+        let mut static_vm = Vm::new(Stage::Static, natives.clone(), static_limits);
+        static_vm.context = static_context;
         Session {
             tcx: TypeCtx::default(),
             sources: SourceMap::default(),
             resolver,
-            static_vm: Vm::new(Stage::Static, natives.clone(), static_limits),
+            static_vm,
+            static_input_fingerprint,
             natives,
             require_linked,
             packages: HashMap::new(),
@@ -167,8 +178,15 @@ impl Session {
     /// A check forked from it behaves as if it had started fresh: `std` becomes a dependency only when imported.
     /// `None` when `std` does not check on its own or imports other packages; checks then start fresh, and
     /// report any problem with `std` where they import it.
-    pub fn prelude(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, require_linked: bool, static_limits: Limits) -> Option<Session> {
-        let mut s = Session::new(resolver, natives, require_linked, static_limits);
+    pub fn prelude(
+        resolver: Rc<dyn Resolver>,
+        natives: Rc<NativeRegistry>,
+        require_linked: bool,
+        static_limits: Limits,
+        static_context: HostContext,
+        static_input_fingerprint: u64,
+    ) -> Option<Session> {
+        let mut s = Session::new(resolver, natives, require_linked, static_limits, static_context, static_input_fingerprint);
         s.load_package("std", Span::default()).ok()?;
         let mut deps = s.dependencies.iter().filter(|d| d.0 != CORE_PACKAGE);
         let dependency = match (deps.next(), deps.next()) {
@@ -195,6 +213,7 @@ impl Session {
             natives: self.natives.clone(),
             require_linked: self.require_linked,
             static_vm: self.static_vm.fork(),
+            static_input_fingerprint: self.static_input_fingerprint,
             packages: self.packages.clone(),
             loading: Vec::new(),
             n_globals: self.n_globals,
@@ -303,7 +322,9 @@ impl Session {
             if let Some(pre) = self.preloaded.remove(name) {
                 self.dependencies.push(pre.dependency);
                 self.package_inits.extend(pre.init);
-                self.native_requirements.extend(pre.requirements);
+                for (api_id, contract) in pre.requirements {
+                    self.add_native_requirement(&api_id, contract, span)?;
+                }
             }
             return Ok(p);
         }
@@ -360,6 +381,20 @@ impl Session {
         let info = Rc::new(PackageInfo { name: name.to_string(), version: src.version, def: self.fresh_def(), exports: Rc::new(exports), hash });
         self.packages.insert(name.to_string(), info.clone());
         Ok(info)
+    }
+
+    fn add_native_requirement(&mut self, api_id: &str, contract: NativeContract, span: Span) -> CheckResult<()> {
+        if let Some(existing) = self.native_requirements.get(api_id) {
+            if existing != &contract {
+                return Err(derr(
+                    DiagKind::Native,
+                    format!("native API `{}` is declared with two different contracts", api_id),
+                    span,
+                ));
+            }
+        }
+        self.native_requirements.insert(api_id.to_string(), contract);
+        Ok(())
     }
 }
 
@@ -718,45 +753,45 @@ impl<'s> Checker<'s> {
                         return Err(derr(DiagKind::Native, format!("a Native declaration needs a function type, not {}", other), ty.span()))
                     }
                 };
-                if params.iter().chain(std::iter::once(&ret)).any(|t| t.has_mu()) {
-                    return Err(derr(DiagKind::Native, "recursive types in native arguments/results are not supported in v1", ty.span()));
+                for t in params.iter().chain(std::iter::once(&ret)) {
+                    crate::host::native_signature_types(t).map_err(|message| derr(DiagKind::Native, message, ty.span()))?;
                 }
-                match self.s.natives.entries.get(api_id) {
-                    Some(e) => {
-                        if e.params != params || e.ret != ret {
-                            return Err(derr(
-                                DiagKind::Native,
-                                format!(
-                                    "native `{}` is registered as {} but declared as {}",
-                                    api_id,
-                                    TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
-                                    TypeDesc::Func(params.clone(), Rc::new(ret.clone()))
-                                ),
-                                *span,
-                            ));
-                        }
-                        if e.availability != *availability {
-                            return Err(derr(
-                                DiagKind::Native,
-                                format!(
-                                    "native `{}` is registered as {}; a declaration cannot change it to {}",
-                                    api_id,
-                                    e.availability.as_str(),
-                                    availability.as_str()
-                                ),
-                                *span,
-                            ));
-                        }
-                        if self.s.require_linked && e.callback.is_none() {
-                            return Err(derr(DiagKind::Native, format!("native `{}` has no linked implementation", api_id), *span));
-                        }
+                let contract = (params.clone(), ret.clone(), *availability);
+                if let Some(e) = self.s.natives.entries.get(api_id) {
+                    if e.params != params || e.ret != ret {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "native `{}` is registered as {} but declared as {}",
+                                api_id,
+                                TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
+                                TypeDesc::Func(params.clone(), Rc::new(ret.clone()))
+                            ),
+                            *span,
+                        ));
                     }
-                    None if self.s.require_linked => {
-                        return Err(derr(DiagKind::Native, format!("native API `{}` is not registered", api_id), *span))
+                    if e.availability != *availability {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "native `{}` is registered as {}; a declaration cannot change it to {}",
+                                api_id,
+                                e.availability.as_str(),
+                                availability.as_str()
+                            ),
+                            *span,
+                        ));
                     }
-                    None => {}
                 }
-                self.s.native_requirements.insert(api_id.clone(), (params.clone(), ret.clone(), *availability));
+                if self.s.require_linked && !self.s.natives.has_implementation(api_id) {
+                    let message = if self.s.natives.entries.contains_key(api_id) {
+                        format!("native `{}` has no linked implementation", api_id)
+                    } else {
+                        format!("native API `{}` is not registered", api_id)
+                    };
+                    return Err(derr(DiagKind::Native, message, *span));
+                }
+                self.s.add_native_requirement(api_id, contract, *span)?;
                 let atoms = match availability {
                     Availability::Pure => 0,
                     Availability::Static => EFF_STATIC,
@@ -1337,4 +1372,3 @@ impl<'s> Checker<'s> {
 
 
 }
-
