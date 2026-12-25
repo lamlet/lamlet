@@ -543,6 +543,9 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
 - **Capabilities.** Named capabilities ("secrets") are granted per evaluation by the host context, and are
   checked by the VM on every call.
 - **Opaque types.** `[NativeType x "id"]` declares an opaque type; its values are host handles.
+- **Preparation inputs.** A host may supply plain-data inputs to static evaluation. They are explicit,
+  immutable for one check, separate from runtime host inputs, and part of the program fingerprint. They add no
+  syntax; a `Static` or `Pure` native reads them during `[% ...]`.
 
 Native calls are synchronous and are not preempted by the VM. They count against the native-call budget.
 

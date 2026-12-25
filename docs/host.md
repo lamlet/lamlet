@@ -20,8 +20,8 @@ reads a computed value, and reading it never re-runs the source that produced it
 
 These rules apply to every host:
 
-- **Inputs** are explicit: function arguments, or `HostContext` inputs read by natives. There are no ambient
-  reads.
+- **Inputs** are explicit: function arguments, `HostContext` inputs read by runtime natives, or preparation
+  inputs read by `Static`/`Pure` natives while checking. There are no ambient reads.
 - **Capabilities** are granted per evaluation (`HostContext::grant`) and checked on every native call.
 - **Budgets** (`Limits`) apply to every evaluation and call. A failure is atomic: no partial outputs are
   returned.

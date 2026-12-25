@@ -1,0 +1,109 @@
+//! Preparation inputs for static natives, and their separation from runtime inputs.
+
+use lamlet::embed::*;
+
+fn config_engine() -> Engine {
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("test.prep/value", "1", vec![], |ctx, _| ctx.input("value"))
+        .unwrap();
+    let mut resolver = MemoryResolver::new();
+    resolver.add(
+        "std",
+        r#"$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "test.prep/value" Static]
+$[# VALUE [% {value}]]
+"#,
+        Exports::All,
+    );
+    engine.set_resolver(resolver);
+    engine
+}
+
+fn inputs(value: i64) -> CompileInputs {
+    CompileInputs::new().with_input("value", Value::Int(value)).unwrap()
+}
+
+#[test]
+fn static_natives_read_preparation_inputs() {
+    let engine = config_engine();
+    let source = "$[Import* std]\n$VALUE\n";
+    let one = engine.check_with(SourceFile::new("value.lam", source), &inputs(1)).unwrap();
+    let two = engine.check_with(SourceFile::new("value.lam", source), &inputs(2)).unwrap();
+    assert_eq!(one.render_text(1024).unwrap(), "1\n");
+    assert_eq!(two.render_text(1024).unwrap(), "2\n");
+    assert_ne!(one.fingerprint(), two.fingerprint());
+}
+
+#[test]
+fn cached_std_preparation_does_not_cross_input_sets() {
+    let engine = config_engine();
+    let source = "$[Import* std]\n$VALUE\n";
+    for value in [3, 4, 3] {
+        let doc = engine.check_with(SourceFile::new("value.lam", source), &inputs(value)).unwrap();
+        assert_eq!(doc.render_text(1024).unwrap(), format!("{value}\n"));
+    }
+}
+
+#[test]
+fn a_missing_preparation_input_is_a_check_error() {
+    let engine = config_engine();
+    let source = "$[Import* std]\n$VALUE\n";
+    let err = engine.check_with(SourceFile::new("value.lam", source), &CompileInputs::new()).err().expect("missing input");
+    assert!(err.to_string().contains("host input \"value\" is not provided"), "{}", err);
+}
+
+#[test]
+fn runtime_inputs_are_separate_from_preparation_inputs() {
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("test.prep/read", "1", vec![], |ctx, _| ctx.input("value"))
+        .unwrap();
+    let source = r#"$[Import* std]
+$[Native read {Fn {'} Int} "test.prep/read" Pure]
+$[# at {^ {} {read}}]
+$[# prepared [% {read}]]
+"#;
+    let doc = engine.check_with(SourceFile::new("read.lam", source), &inputs(5)).unwrap();
+    assert_eq!(doc.render_text(1024).unwrap(), "");
+    let at = doc.binding("at").unwrap();
+    let prepared = doc.binding("prepared").unwrap();
+    assert_eq!(display(&prepared.value), "5");
+
+    let mut instance = engine.instance(&doc).unwrap();
+    assert!(instance.call_typed::<_, i64>(&at, ()).unwrap_err().to_string().contains("host input \"value\" is not provided"));
+    instance.set_input("value", Value::Int(9)).unwrap();
+    assert_eq!(instance.call_typed::<_, i64>(&at, ()).unwrap(), 9);
+}
+
+#[test]
+fn preparation_inputs_must_be_plain_data() {
+    let mut inputs = CompileInputs::new();
+    let opaque = opaque("test.prep/opaque", 1u8, None);
+    assert!(inputs.set_input("value", opaque).unwrap_err().contains("must be plain data"));
+}
+
+#[test]
+fn preparation_fingerprint_includes_keys_and_values() {
+    let one = CompileInputs::new()
+        .with_input("a", Value::Int(1))
+        .unwrap()
+        .with_input("b", Value::Int(2))
+        .unwrap();
+    let two = CompileInputs::new()
+        .with_input("a", Value::Int(2))
+        .unwrap()
+        .with_input("b", Value::Int(1))
+        .unwrap();
+    let three = CompileInputs::new()
+        .with_input("a", Value::Int(1))
+        .unwrap()
+        .with_input("c", Value::Int(2))
+        .unwrap();
+    assert_ne!(one.fingerprint(), two.fingerprint());
+    assert_ne!(one.fingerprint(), three.fingerprint());
+    assert_eq!(one.fingerprint(), CompileInputs::new().with_input("a", Value::Int(1)).unwrap().with_input("b", Value::Int(2)).unwrap().fingerprint());
+}

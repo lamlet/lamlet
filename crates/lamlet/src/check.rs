@@ -6,7 +6,7 @@ use crate::builtins::{self, Builtin};
 use crate::bytecode::Code;
 use crate::compile;
 use crate::core::{Core, LocalId, Step};
-use crate::host::{NativeRegistry, Stage};
+use crate::host::{HostContext, NativeRegistry, Stage};
 use crate::package::{Exports, Resolver, CORE_PACKAGE};
 use crate::source::*;
 use crate::syntax::{self, Availability, Decl, Expr, ImportKind, Item};
@@ -103,6 +103,7 @@ pub struct Session {
     /// When true, every Native declaration must have an implementation and every NativeType must be registered.
     pub require_linked: bool,
     pub static_vm: Vm,
+    pub static_input_fingerprint: u64,
     packages: HashMap<String, Rc<PackageInfo>>,
     loading: Vec<String>,
     pub n_globals: u32,
@@ -138,12 +139,22 @@ fn derr(kind: DiagKind, msg: impl Into<String>, span: Span) -> Diagnostic {
 }
 
 impl Session {
-    pub fn new(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, require_linked: bool, static_limits: Limits) -> Session {
+    pub fn new(
+        resolver: Rc<dyn Resolver>,
+        natives: Rc<NativeRegistry>,
+        require_linked: bool,
+        static_limits: Limits,
+        static_context: HostContext,
+        static_input_fingerprint: u64,
+    ) -> Session {
+        let mut static_vm = Vm::new(Stage::Static, natives.clone(), static_limits);
+        static_vm.context = static_context;
         Session {
             tcx: TypeCtx::default(),
             sources: SourceMap::default(),
             resolver,
-            static_vm: Vm::new(Stage::Static, natives.clone(), static_limits),
+            static_vm,
+            static_input_fingerprint,
             natives,
             require_linked,
             packages: HashMap::new(),
@@ -167,8 +178,15 @@ impl Session {
     /// A check forked from it behaves as if it had started fresh: `std` becomes a dependency only when imported.
     /// `None` when `std` does not check on its own or imports other packages; checks then start fresh, and
     /// report any problem with `std` where they import it.
-    pub fn prelude(resolver: Rc<dyn Resolver>, natives: Rc<NativeRegistry>, require_linked: bool, static_limits: Limits) -> Option<Session> {
-        let mut s = Session::new(resolver, natives, require_linked, static_limits);
+    pub fn prelude(
+        resolver: Rc<dyn Resolver>,
+        natives: Rc<NativeRegistry>,
+        require_linked: bool,
+        static_limits: Limits,
+        static_context: HostContext,
+        static_input_fingerprint: u64,
+    ) -> Option<Session> {
+        let mut s = Session::new(resolver, natives, require_linked, static_limits, static_context, static_input_fingerprint);
         s.load_package("std", Span::default()).ok()?;
         let mut deps = s.dependencies.iter().filter(|d| d.0 != CORE_PACKAGE);
         let dependency = match (deps.next(), deps.next()) {
@@ -195,6 +213,7 @@ impl Session {
             natives: self.natives.clone(),
             require_linked: self.require_linked,
             static_vm: self.static_vm.fork(),
+            static_input_fingerprint: self.static_input_fingerprint,
             packages: self.packages.clone(),
             loading: Vec::new(),
             n_globals: self.n_globals,

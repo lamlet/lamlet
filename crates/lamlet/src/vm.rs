@@ -120,6 +120,7 @@ impl Vm {
     pub fn fork(&self) -> Vm {
         let mut vm = Vm::new(self.stage, self.natives.clone(), self.limits.clone());
         vm.globals = self.globals.clone();
+        vm.context = self.context.clone();
         vm
     }
 

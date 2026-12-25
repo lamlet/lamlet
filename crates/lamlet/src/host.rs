@@ -4,7 +4,7 @@ use crate::syntax::Availability;
 use crate::types::TypeDesc;
 use crate::value::{OpaqueValue, Value};
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The stage an execution context runs in.
@@ -285,6 +285,75 @@ impl HostContext {
     pub fn grant(mut self, cap: &str) -> HostContext {
         self.capabilities.insert(cap.into());
         self
+    }
+}
+
+/// Explicit inputs for static preparation (`[% ...]`). They are plain data, immutable for one check, and part of
+/// the checked document's fingerprint.
+#[derive(Clone)]
+pub struct CompileInputs {
+    inputs: BTreeMap<String, Value>,
+    fingerprint: u64,
+}
+
+impl Default for CompileInputs {
+    fn default() -> CompileInputs {
+        let mut inputs = CompileInputs { inputs: BTreeMap::new(), fingerprint: 0 };
+        inputs.fingerprint = inputs.compute_fingerprint().unwrap_or(0);
+        inputs
+    }
+}
+
+impl CompileInputs {
+    pub fn new() -> CompileInputs {
+        CompileInputs::default()
+    }
+
+    /// Set a preparation input. Functions, native values, and opaque host values are rejected.
+    pub fn set_input(&mut self, key: &str, value: Value) -> Result<(), String> {
+        if !is_plain_data(&value) {
+            return Err(format!("compile-time input {:?} must be plain data", key));
+        }
+        self.inputs.insert(key.into(), value);
+        self.fingerprint = self.compute_fingerprint()?;
+        Ok(())
+    }
+
+    /// Builder form of [`CompileInputs::set_input`].
+    pub fn with_input(mut self, key: &str, value: Value) -> Result<CompileInputs, String> {
+        self.set_input(key, value)?;
+        Ok(self)
+    }
+
+    /// Remove a preparation input.
+    pub fn remove_input(&mut self, key: &str) -> Result<(), String> {
+        self.inputs.remove(key);
+        self.fingerprint = self.compute_fingerprint()?;
+        Ok(())
+    }
+
+    pub fn input(&self, key: &str) -> Option<&Value> {
+        self.inputs.get(key)
+    }
+
+    /// A stable fingerprint of the whole input set.
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    pub(crate) fn context(&self) -> HostContext {
+        HostContext { inputs: self.inputs.clone().into_iter().collect(), capabilities: HashSet::new() }
+    }
+
+    fn compute_fingerprint(&self) -> Result<u64, String> {
+        let mut bytes = Vec::new();
+        bytes.extend((self.inputs.len() as u64).to_le_bytes());
+        for (key, value) in &self.inputs {
+            bytes.extend((key.len() as u64).to_le_bytes());
+            bytes.extend(key.as_bytes());
+            bytes.extend(crate::builtins::hash_value(value)?.to_le_bytes());
+        }
+        Ok(crate::fnv1a(&bytes))
     }
 }
 

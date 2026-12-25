@@ -237,6 +237,22 @@ natives.function("garden.tree/name", |_, (t,): (Opaque<Tree>,)| Ok(t.name.clone(
 
 `Opaque<T>` derefs to `T`. The value is dropped when the last handle, in Rust or in Lamlet, is gone.
 
+### Preparation inputs
+
+A `Static` or `Pure` native may need explicit data while checking. `CompileInputs` supplies it for one check:
+
+```rust
+let mut inputs = CompileInputs::new();
+inputs.set_input("limit", Value::Int(41)).unwrap();
+let doc = engine.check_with(SourceFile::new("config.lam", source), &inputs)?;
+```
+
+The native reads the value with `ctx.input("limit")` during static preparation. Preparation inputs must be
+plain data: functions and opaque host values are rejected. They are separate from the runtime inputs of an
+instance, and they are part of the document's fingerprint and of the cache key for prepared `std` state.
+`Engine::check` is the same as checking with no preparation inputs. `check_source_with` and
+`Prelude::with_inputs` are the corresponding low-level entry points.
+
 ## 5. Checking at build time
 
 `engine.check_interface(file)` checks a document against the natives' declarations only, and never calls them.

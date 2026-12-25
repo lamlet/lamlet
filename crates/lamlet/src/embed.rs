@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use crate::host::{opaque, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
+pub use crate::host::{opaque, CompileInputs, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
 pub use crate::package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use crate::source::{DiagKind, Diagnostic, Location};
 pub use crate::syntax::Availability;
@@ -192,6 +192,7 @@ pub struct Engine {
 
 struct CachedPrelude {
     std_hash: Option<u64>,
+    inputs_fingerprint: u64,
     /// `None` when `std` cannot be preloaded; checks then start fresh.
     prelude: Option<Rc<crate::Prelude>>,
     natives: Rc<NativeRegistry>,
@@ -251,24 +252,32 @@ impl Engine {
     /// The engine checks `std` once and starts every check from that state, so checking many documents does not
     /// check `std` again each time. The result is the same as checking from scratch.
     pub fn check(&self, file: SourceFile) -> Result<Document, Error> {
-        self.check_mode(file, false)
+        self.check_mode(file, false, &CompileInputs::default())
+    }
+
+    /// Check a document with explicit preparation inputs for static natives. The inputs and the natives that
+    /// read them are part of the document's fingerprint.
+    pub fn check_with(&self, file: SourceFile, inputs: &CompileInputs) -> Result<Document, Error> {
+        self.check_mode(file, false, inputs)
     }
 
     /// Check a document against native metadata only, with no implementation called and none required:
     /// the build-time check. A static region (`[% ...]`) that calls a native cannot be prepared without its
     /// implementation, so it fails this check; runtime calls check against the metadata.
     pub fn check_interface(&self, file: SourceFile) -> Result<Document, Error> {
-        self.check_mode(file, true)
+        self.check_mode(file, true, &CompileInputs::default())
     }
 
-    fn check_mode(&self, file: SourceFile, interface: bool) -> Result<Document, Error> {
+    fn check_mode(&self, file: SourceFile, interface: bool, inputs: &CompileInputs) -> Result<Document, Error> {
         let name = file.name.clone();
         guard("checking", || {
-            let (prelude, natives, options) = self.prelude(interface);
+            let empty = CompileInputs::default();
+            let inputs = if interface { &empty } else { inputs };
+            let (prelude, natives, options) = self.prelude(interface, inputs);
             let source = file.into_source();
             let inner = match prelude {
                 Some(p) => p.check(source)?,
-                None => crate::check_source(source, self.resolver.clone(), natives, &options)?,
+                None => crate::check_source_with(source, self.resolver.clone(), natives, &options, inputs)?,
             };
             Ok(Document { inner, name })
         })
@@ -276,15 +285,24 @@ impl Engine {
 
     /// The preloaded `std` for full or interface checks, built on first use, with the natives and options
     /// it was built with.
-    fn prelude(&self, interface: bool) -> (Option<Rc<crate::Prelude>>, Rc<NativeRegistry>, Options) {
+    fn prelude(&self, interface: bool, inputs: &CompileInputs) -> (Option<Rc<crate::Prelude>>, Rc<NativeRegistry>, Options) {
         let options = if interface { Options { require_linked: false, ..self.options.clone() } } else { self.options.clone() };
         let std_hash = self.resolver.resolve("std").map(|p| crate::fnv1a(p.source.as_bytes()));
+        let inputs_fingerprint = inputs.fingerprint();
         let mut preludes = self.preludes.borrow_mut();
         let slot = &mut preludes[interface as usize];
-        if !matches!(slot, Some(c) if c.std_hash == std_hash) {
+        if !matches!(slot, Some(c) if c.std_hash == std_hash && c.inputs_fingerprint == inputs_fingerprint) {
             let natives = if interface { Rc::new(self.natives.interface_only()) } else { self.natives.clone() };
-            let prelude = std_hash.and_then(|_| crate::Prelude::new(self.resolver.clone(), natives.clone(), &options)).map(Rc::new);
-            *slot = Some(CachedPrelude { std_hash, prelude, natives });
+            let prelude = std_hash
+                .and_then(|_| {
+                    if interface {
+                        crate::Prelude::new(self.resolver.clone(), natives.clone(), &options)
+                    } else {
+                        crate::Prelude::with_inputs(self.resolver.clone(), natives.clone(), &options, inputs)
+                    }
+                })
+                .map(Rc::new);
+            *slot = Some(CachedPrelude { std_hash, inputs_fingerprint, prelude, natives });
         }
         let c = slot.as_ref().expect("the prelude slot was just filled");
         (c.prelude.clone(), c.natives.clone(), options)
