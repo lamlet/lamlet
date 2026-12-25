@@ -220,6 +220,7 @@ change them. The implementation's version and capabilities contribute to the fin
 
 `check_interface` accepts declarations without implementations. Linking an instance requires an implementation
 for every declared native API; `Options::require_linked` makes that requirement apply during checking as well.
+`NativeRegistry::set_implementation` replaces an implementation while keeping any registered contract metadata.
 
 ### Host objects
 

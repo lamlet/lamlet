@@ -242,6 +242,33 @@ impl PyEngine {
         compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME), &inputs)
     }
 
+    /// Check a document against native declarations only, without requiring or calling implementations.
+    #[pyo3(signature = (source, *, filename=None))]
+    fn compile_interface(
+        &self,
+        py: Python<'_>,
+        source: &str,
+        filename: Option<&str>,
+    ) -> PyResult<PyDocument> {
+        let snapshot = {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            state.snapshot(py)?
+        };
+        let doc = checked(
+            py,
+            snapshot.check_interface(SourceFile::new(
+                filename.unwrap_or(DEFAULT_FILENAME),
+                source,
+            )),
+        )?;
+        Ok(PyDocument {
+            core: ThreadBound::new(Rc::new(DocumentCore {
+                engine: snapshot,
+                doc,
+            })),
+        })
+    }
+
     /// Add an in-memory package; later compilations see it, earlier documents keep their snapshot.
     #[pyo3(signature = (name, source, *, exports=None))]
     fn add_package(

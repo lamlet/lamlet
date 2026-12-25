@@ -94,6 +94,11 @@ Python exceptions raised by a callback become native-call diagnostics: a `CheckE
 but re-entering the same instance whose call is in progress raises a native error reporting that it is already
 being evaluated; it does not panic.
 
+`Engine.compile_interface(source, *, filename=None)` checks against native declarations without requiring or
+calling implementations. It is the build-time and language-server path: a static native call still fails there,
+because preparing it needs the implementation. A `Document` produced this way can be turned into an instance when
+the engine does have the implementations.
+
 ## Engines, documents, and instances
 
 An `Engine` owns the package, options, and budget configuration shared by the documents it checks. Creating an

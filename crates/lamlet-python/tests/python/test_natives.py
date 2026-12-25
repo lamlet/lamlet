@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 import lamlet
@@ -88,6 +90,7 @@ def test_native_context_reports_stage_and_inputs() -> None:
     seen = []
 
     def probe(ctx: lamlet.NativeContext, value: int) -> int:
+        assert isinstance(ctx, lamlet.NativeContext)
         seen.append(
             (
                 ctx.stage,
@@ -256,3 +259,39 @@ def test_compile_inputs_with_the_default_engine_are_accepted() -> None:
         compile_inputs={"unused": 1},
     )
     assert doc.render() == "The answer is 1.\n"
+
+
+def test_compile_interface_checks_without_implementations() -> None:
+    source = """$[Import* std]
+$[Native read {Fn {'} Int} "iface.read" Runtime]
+$[# readIt {^ {} {read}}]
+"""
+    engine = lamlet.Engine()
+    engine.set_require_linked(True)
+    doc = engine.compile_interface(source)
+    with pytest.raises(lamlet.LinkError):
+        doc.instance()
+
+    engine.add_native("iface.read", lambda ctx: 3)
+    doc = engine.compile_interface(source)
+    assert doc.instance().call("readIt") == 3
+
+
+def test_interface_check_does_not_evaluate_static_natives() -> None:
+    source = """$[Import* std]
+$[Native value {Fn {'} Int} "iface.value" Static]
+$[# VALUE [% {value}]]
+"""
+    engine = lamlet.Engine()
+    engine.add_native("iface.value", lambda ctx: 3)
+    with pytest.raises(lamlet.CheckError):
+        engine.compile_interface(source)
+
+
+def test_example_interface_checks_without_a_backend() -> None:
+    interface = (
+        Path(__file__).resolve().parents[2] / "examples" / "native_interface.lam"
+    ).read_text()
+    engine = lamlet.Engine()
+    doc = engine.compile_interface(interface)
+    assert doc is not None
