@@ -29,6 +29,10 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
   the retained implementations' versions and capabilities in their fingerprint.
 - Native declarations reject function-typed and recursive signature types; linking also requires every opaque
   type used by a native signature to be registered.
+- Preparation-input identity includes recursive type bodies structurally, and bulk input construction hashes
+  the completed set once.
+- Python callback interruptions are scoped to their originating operation, so a nested operation cannot absorb
+  an outer interruption.
 
 ## 0.4.4 (2026-12-24)
 

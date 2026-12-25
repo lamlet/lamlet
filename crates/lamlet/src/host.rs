@@ -4,6 +4,7 @@ use crate::syntax::Availability;
 use crate::types::TypeDesc;
 use crate::value::{OpaqueValue, Value};
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -334,15 +335,13 @@ impl HostContext {
 /// the checked document's fingerprint.
 #[derive(Clone)]
 pub struct CompileInputs {
-    inputs: BTreeMap<String, Value>,
-    fingerprint: u64,
+    inputs: BTreeMap<String, (Value, u64)>,
+    fingerprint: Cell<Option<u64>>,
 }
 
 impl Default for CompileInputs {
     fn default() -> CompileInputs {
-        let mut inputs = CompileInputs { inputs: BTreeMap::new(), fingerprint: 0 };
-        inputs.fingerprint = inputs.compute_fingerprint().unwrap_or(0);
-        inputs
+        CompileInputs { inputs: BTreeMap::new(), fingerprint: Cell::new(None) }
     }
 }
 
@@ -351,15 +350,26 @@ impl CompileInputs {
         CompileInputs::default()
     }
 
+    /// Build a preparation input set in one step. Each value is validated and canonicalized once, and the
+    /// completed set is fingerprinted once.
+    pub fn from_inputs<I>(inputs: I) -> Result<CompileInputs, String>
+    where
+        I: IntoIterator<Item = (String, Value)>,
+    {
+        let mut result = CompileInputs::default();
+        for (key, value) in inputs {
+            let input = canonical_input(&key, value)?;
+            result.inputs.insert(key, input);
+        }
+        let fingerprint = result.compute_fingerprint();
+        result.fingerprint.set(Some(fingerprint));
+        Ok(result)
+    }
+
     /// Set a preparation input. Functions, native values, and opaque host values are rejected.
     pub fn set_input(&mut self, key: &str, value: Value) -> Result<(), String> {
-        let data = crate::embed::Data::from_value(&value)
-            .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
-        let value = data
-            .to_value()
-            .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
-        self.inputs.insert(key.into(), value);
-        self.fingerprint = self.compute_fingerprint()?;
+        self.inputs.insert(key.into(), canonical_input(key, value)?);
+        self.fingerprint.set(None);
         Ok(())
     }
 
@@ -372,32 +382,200 @@ impl CompileInputs {
     /// Remove a preparation input.
     pub fn remove_input(&mut self, key: &str) -> Result<(), String> {
         self.inputs.remove(key);
-        self.fingerprint = self.compute_fingerprint()?;
+        self.fingerprint.set(None);
         Ok(())
     }
 
     pub fn input(&self, key: &str) -> Option<&Value> {
-        self.inputs.get(key)
+        self.inputs.get(key).map(|(value, _)| value)
     }
 
     /// A stable fingerprint of the whole input set.
     pub fn fingerprint(&self) -> u64 {
-        self.fingerprint
+        if let Some(fingerprint) = self.fingerprint.get() {
+            return fingerprint;
+        }
+        let fingerprint = self.compute_fingerprint();
+        self.fingerprint.set(Some(fingerprint));
+        fingerprint
     }
 
     pub(crate) fn context(&self) -> HostContext {
-        HostContext { inputs: self.inputs.clone().into_iter().collect(), capabilities: HashSet::new() }
+        HostContext {
+            inputs: self.inputs.iter().map(|(key, (value, _))| (key.clone(), value.clone())).collect(),
+            capabilities: HashSet::new(),
+        }
     }
 
-    fn compute_fingerprint(&self) -> Result<u64, String> {
-        let mut bytes = Vec::new();
-        bytes.extend((self.inputs.len() as u64).to_le_bytes());
-        for (key, value) in &self.inputs {
-            bytes.extend((key.len() as u64).to_le_bytes());
-            bytes.extend(key.as_bytes());
-            bytes.extend(crate::builtins::hash_value(value)?.to_le_bytes());
+    fn compute_fingerprint(&self) -> u64 {
+        let mut hash = InputHash::new();
+        hash.len(self.inputs.len() as u64);
+        for (key, (_, value_hash)) in &self.inputs {
+            hash.len(key.len() as u64);
+            hash.bytes(key.as_bytes());
+            hash.bytes(&value_hash.to_le_bytes());
         }
-        Ok(crate::fnv1a(&bytes))
+        hash.finish()
+    }
+}
+
+fn canonical_input(key: &str, value: Value) -> Result<(Value, u64), String> {
+    let data = crate::embed::Data::from_value(&value)
+        .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
+    let value = data
+        .to_value()
+        .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
+    let hash = hash_compile_input(&value)
+        .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
+    Ok((value, hash))
+}
+
+struct InputHash(u64);
+
+impl InputHash {
+    fn new() -> InputHash {
+        InputHash(0xcbf29ce484222325)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= *byte as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    fn tag(&mut self, tag: u8) {
+        self.bytes(&[tag]);
+    }
+
+    fn len(&mut self, len: u64) {
+        self.bytes(&len.to_le_bytes());
+    }
+
+    fn string(&mut self, text: &str) {
+        self.len(text.len() as u64);
+        self.bytes(text.as_bytes());
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn hash_compile_input(value: &Value) -> Result<u64, String> {
+    let mut hash = InputHash::new();
+    encode_compile_value(value, &mut hash)?;
+    Ok(hash.finish())
+}
+
+fn encode_compile_value(value: &Value, hash: &mut InputHash) -> Result<(), String> {
+    match value {
+        Value::Unit => hash.tag(0),
+        Value::Bool(boolean) => {
+            hash.tag(1);
+            hash.bytes(&[*boolean as u8]);
+        }
+        Value::Int(number) => {
+            hash.tag(2);
+            hash.bytes(&number.to_le_bytes());
+        }
+        Value::Float(number) => {
+            hash.tag(3);
+            hash.bytes(&(if *number == 0.0 { 0.0 } else { *number }).to_bits().to_le_bytes());
+        }
+        Value::Str(text) => {
+            hash.tag(4);
+            hash.string(text);
+        }
+        Value::List(list) => {
+            hash.tag(5);
+            let items = list.to_vec();
+            hash.len(items.len() as u64);
+            for item in &items {
+                encode_compile_value(item, hash)?;
+            }
+        }
+        Value::Record(fields) => {
+            hash.tag(6);
+            hash.len(fields.len() as u64);
+            for (label, field) in fields.iter() {
+                hash.string(label);
+                encode_compile_value(field, hash)?;
+            }
+        }
+        Value::Variant(variant) => {
+            hash.tag(7);
+            hash.string(&variant.0);
+            encode_compile_value(&variant.1, hash)?;
+        }
+        Value::Type(ty) => {
+            hash.tag(8);
+            encode_compile_type(ty, hash);
+        }
+        other => return Err(format!("{} values cannot be hashed", other.type_name())),
+    }
+    Ok(())
+}
+
+fn encode_compile_type(ty: &TypeDesc, hash: &mut InputHash) {
+    match ty {
+        TypeDesc::Unit => hash.tag(0),
+        TypeDesc::Bool => hash.tag(1),
+        TypeDesc::Int => hash.tag(2),
+        TypeDesc::Float => hash.tag(3),
+        TypeDesc::String => hash.tag(4),
+        TypeDesc::Type => hash.tag(5),
+        TypeDesc::Data => hash.tag(6),
+        TypeDesc::List(element) => {
+            hash.tag(7);
+            encode_compile_type(element, hash);
+        }
+        TypeDesc::Func(params, result) => {
+            hash.tag(8);
+            hash.len(params.len() as u64);
+            for param in params {
+                encode_compile_type(param, hash);
+            }
+            encode_compile_type(result, hash);
+        }
+        TypeDesc::Record(fields) => {
+            hash.tag(9);
+            hash.len(fields.len() as u64);
+            for (label, field) in fields {
+                hash.string(label);
+                encode_compile_type(field, hash);
+            }
+        }
+        TypeDesc::Variant(alternatives) => {
+            hash.tag(10);
+            hash.len(alternatives.len() as u64);
+            for (label, alternative) in alternatives {
+                hash.string(label);
+                encode_compile_type(alternative, hash);
+            }
+        }
+        TypeDesc::Opaque(id) => {
+            hash.tag(11);
+            hash.string(id);
+        }
+        TypeDesc::Mu(definition, args) => {
+            hash.tag(12);
+            hash.len(definition.params.len() as u64);
+            encode_compile_type(&definition.body, hash);
+            hash.len(args.len() as u64);
+            for arg in args {
+                encode_compile_type(arg, hash);
+            }
+        }
+        TypeDesc::Bound(index) => {
+            hash.tag(13);
+            hash.bytes(&index.to_le_bytes());
+        }
+        TypeDesc::Param(id, name) => {
+            hash.tag(14);
+            hash.bytes(&id.to_le_bytes());
+            hash.string(name);
+        }
     }
 }
 

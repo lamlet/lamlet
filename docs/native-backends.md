@@ -51,6 +51,8 @@ engine.compile(source, compile_inputs={"size": 41})
 - The declaration decides availability; the backend cannot make a function callable at a different stage.
 - Core checking still validates stage, argument and result conformance, capabilities, and budgets. Python
   exceptions become native-call diagnostics, not panics.
+- Callback interruptions are scoped to the Python operation that entered Lamlet; a nested operation consumes
+  only its own interruption.
 - A `Static` or `Pure` callback may run more than once during a check (for example when preparing `std` falls
   back to a fresh check). Such callbacks must be deterministic and free of side effects.
 - Callbacks run under the GIL on the owning thread. A callback may call back into the engine or a document, but

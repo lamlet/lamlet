@@ -151,3 +151,107 @@ fn preparation_fingerprint_includes_keys_and_values() {
     assert_ne!(one.fingerprint(), three.fingerprint());
     assert_eq!(one.fingerprint(), CompileInputs::new().with_input("a", Value::Int(1)).unwrap().with_input("b", Value::Int(2)).unwrap().fingerprint());
 }
+
+#[test]
+fn recursive_type_bodies_are_part_of_preparation_input_identity() {
+    let recursive = |body: TypeData| {
+        Data::Type(TypeData::Recursive {
+            name: "Schema".into(),
+            params: vec![],
+            body: Box::new(body),
+            args: vec![],
+        })
+        .to_value()
+        .unwrap()
+    };
+    let int_schema = CompileInputs::new()
+        .with_input("value", recursive(TypeData::Int))
+        .unwrap();
+    let string_schema = CompileInputs::new()
+        .with_input("value", recursive(TypeData::String))
+        .unwrap();
+    assert_ne!(int_schema.fingerprint(), string_schema.fingerprint());
+}
+
+#[test]
+fn recursive_type_inputs_do_not_reuse_stale_std_preparation() {
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("test.prep/type", "1", vec![], |ctx, _| {
+            let value = ctx.input("value")?;
+            let Value::Type(ty) = &value else {
+                return Err("bad type".into());
+            };
+            let tag = match &**ty {
+                TypeDesc::Mu(definition, _) if matches!(&definition.body, TypeDesc::Int) => 1,
+                TypeDesc::Mu(definition, _) if matches!(&definition.body, TypeDesc::String) => 2,
+                _ => 0,
+            };
+            Ok(Value::Int(tag))
+        })
+        .unwrap();
+    let mut resolver = MemoryResolver::new();
+    resolver.add(
+        "std",
+        r#"$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "test.prep/type" Static]
+$[# VALUE [% {value}]]
+"#,
+        Exports::All,
+    );
+    engine.set_resolver(resolver);
+    let recursive = |body: TypeData| {
+        CompileInputs::new()
+            .with_input(
+                "value",
+                Data::Type(TypeData::Recursive {
+                    name: "Schema".into(),
+                    params: vec![],
+                    body: Box::new(body),
+                    args: vec![],
+                })
+                .to_value()
+                .unwrap(),
+            )
+            .unwrap()
+    };
+    let source = "$[Import* std]\n$VALUE\n";
+    let int_doc = engine
+        .check_with(SourceFile::new("schema.lam", source), &recursive(TypeData::Int))
+        .unwrap();
+    let string_doc = engine
+        .check_with(SourceFile::new("schema.lam", source), &recursive(TypeData::String))
+        .unwrap();
+    assert_eq!(int_doc.render_text(1024).unwrap(), "1\n");
+    assert_eq!(string_doc.render_text(1024).unwrap(), "2\n");
+    assert_ne!(int_doc.fingerprint(), string_doc.fingerprint());
+}
+
+#[test]
+fn bulk_input_construction_matches_incremental_construction() {
+    let bulk = CompileInputs::from_inputs(vec![
+        ("a".into(), Value::Int(1)),
+        ("b".into(), Value::Int(2)),
+    ])
+    .unwrap();
+    let incremental = CompileInputs::new()
+        .with_input("a", Value::Int(1))
+        .unwrap()
+        .with_input("b", Value::Int(2))
+        .unwrap();
+    assert_eq!(bulk.fingerprint(), incremental.fingerprint());
+}
+
+#[test]
+fn fingerprint_cache_invalidates_on_mutation() {
+    let mut inputs = CompileInputs::new();
+    inputs.set_input("a", Value::Int(1)).unwrap();
+    let first = inputs.fingerprint();
+    inputs.set_input("a", Value::Int(2)).unwrap();
+    let second = inputs.fingerprint();
+    assert_ne!(first, second);
+    inputs.remove_input("a").unwrap();
+    assert_ne!(second, inputs.fingerprint());
+}

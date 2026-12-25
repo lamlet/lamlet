@@ -98,6 +98,9 @@ Python exceptions raised by a callback become native-call diagnostics: a `CheckE
 but re-entering the same instance whose call is in progress raises a native error reporting that it is already
 being evaluated; it does not panic.
 
+An interruption belongs to the Python operation whose Lamlet call raised it. A nested operation on the same
+thread consumes only its own interruption and leaves the outer operation's pending exception intact.
+
 A `Static` or `Pure` callback may run more than once during one check (for example when preparing `std` falls
 back to a fresh check). It must be deterministic and free of side effects.
 

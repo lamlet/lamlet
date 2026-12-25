@@ -13,9 +13,50 @@ use pyo3::types::{PyDict, PyFrozenSet, PyTuple};
 use crate::value::{python_to_value, value_to_python, ConversionBudget};
 
 thread_local! {
-    /// A Python `BaseException` (for example `KeyboardInterrupt`) raised from a native callback. The callback
-    /// cannot unwind through Lamlet, so it aborts the Lamlet operation and the Python boundary re-raises this.
-    static PENDING_BASE_EXCEPTION: RefCell<Option<PyErr>> = const { RefCell::new(None) };
+    /// Pending Python `BaseException`s, one per Python operation currently executing Lamlet. A callback cannot
+    /// unwind through Lamlet, so it parks the exception in the operation's frame; that operation's boundary
+    /// re-raises it. Nested operations have their own frames and cannot consume an outer interruption.
+    static EXCEPTION_FRAMES: RefCell<Vec<Option<PyErr>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The exception frame of one Python operation that enters Lamlet.
+pub(crate) struct ExceptionFrame {
+    active: bool,
+}
+
+impl ExceptionFrame {
+    pub(crate) fn enter() -> ExceptionFrame {
+        EXCEPTION_FRAMES.with(|frames| frames.borrow_mut().push(None));
+        ExceptionFrame { active: true }
+    }
+
+    /// Close the frame and take the `BaseException` raised during it, if any.
+    pub(crate) fn finish(mut self) -> Option<PyErr> {
+        let pending = EXCEPTION_FRAMES.with(|frames| frames.borrow_mut().pop().flatten());
+        self.active = false;
+        pending
+    }
+}
+
+impl Drop for ExceptionFrame {
+    fn drop(&mut self) {
+        if self.active {
+            EXCEPTION_FRAMES.with(|frames| {
+                frames.borrow_mut().pop();
+            });
+        }
+    }
+}
+
+fn store_base_exception(error: PyErr) {
+    EXCEPTION_FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        if let Some(slot) = frames.last_mut() {
+            if slot.is_none() {
+                *slot = Some(error);
+            }
+        }
+    });
 }
 
 /// The context passed as the first argument to every Python native callback.
@@ -85,14 +126,6 @@ impl PyNativeContext {
     }
 }
 
-/// Re-raise a Python `BaseException` that aborted a Lamlet operation, if there was one.
-pub(crate) fn take_pending_base_exception() -> PyResult<()> {
-    match PENDING_BASE_EXCEPTION.with(|pending| pending.borrow_mut().take()) {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
 /// Turn a Python callable into a Lamlet native callback. The callable receives the context, then the declared
 /// arguments, and its result is converted back to a Lamlet value.
 pub(crate) fn callback(callable: Py<PyAny>) -> NativeCallback {
@@ -111,12 +144,7 @@ fn call_python(
             if error.is_instance_of::<PyBaseException>(py)
                 && !error.is_instance_of::<PyException>(py)
             {
-                PENDING_BASE_EXCEPTION.with(|pending| {
-                    let mut pending = pending.borrow_mut();
-                    if pending.is_none() {
-                        *pending = Some(error);
-                    }
-                });
+                store_base_exception(error);
                 Err("a Python base exception was raised".into())
             } else {
                 Err(format_python_error(&error))

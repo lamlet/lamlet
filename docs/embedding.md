@@ -258,7 +258,8 @@ let doc = engine.check_with(SourceFile::new("config.lam", source), &inputs)?;
 The native reads the value with `ctx.input("limit")` during static preparation. Preparation inputs must be
 plain data: functions and opaque host values are rejected. They are separate from the runtime inputs of an
 instance, and they are part of the document's fingerprint and of the cache key for prepared `std` state.
-`Engine::check` is the same as checking with no preparation inputs. `check_source_with` and
+`CompileInputs::from_inputs` builds several inputs in one step. `Engine::check` is the same as checking with no
+preparation inputs. `check_source_with` and
 `Prelude::with_inputs` are the corresponding low-level entry points. Preparation grants no capabilities, so a
 preparation-stage native that requires one fails.
 

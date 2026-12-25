@@ -292,6 +292,35 @@ The value is $VALUE.
     assert errors == ["inner"]
 
 
+def test_a_nested_operation_cannot_consume_an_outer_interrupt() -> None:
+    class First(BaseException):
+        pass
+
+    inner = lamlet.Engine()
+    outer = lamlet.Engine()
+    outer.add_package(
+        "std",
+        """$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "std.value" Static]
+$[# VALUE [% {value}]]
+""",
+    )
+    calls = []
+
+    def boom(ctx: lamlet.NativeContext) -> int:
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise First("outer")
+        inner.compile("The nested engine works.\n")
+        return 1
+
+    outer.add_native("std.value", boom)
+    with pytest.raises(First, match="outer"):
+        outer.compile("$[Import* std]\nThe value is $VALUE.\n")
+    assert calls == [1, 2]
+
+
 def test_reentering_the_same_instance_is_reported() -> None:
     engine = lamlet.Engine()
     box = {}

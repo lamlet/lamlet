@@ -10,7 +10,7 @@ use pyo3::types::{PyDict, PyString, PyTuple};
 
 use crate::error::{check_error, lamlet_error, registry_error, thread_error};
 use crate::limits::PyLimits;
-use crate::native::take_pending_base_exception;
+use crate::native::ExceptionFrame;
 use crate::thread::{AccessError, ThreadBound, WrongThread};
 use crate::value::{python_to_value, value_to_python, ConversionBudget};
 
@@ -177,25 +177,27 @@ fn parse_compile_inputs(
     py: Python<'_>,
     inputs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<embed::CompileInputs> {
-    let mut result = embed::CompileInputs::new();
     let Some(inputs) = inputs else {
-        return Ok(result);
+        return Ok(embed::CompileInputs::new());
     };
     let mut budget = ConversionBudget::new();
+    let mut pairs = Vec::new();
     for (key, value) in inputs.iter() {
         let key = key
             .extract::<String>()
             .map_err(|_| PyTypeError::new_err("compile input keys must be strings"))?;
         let value = python_to_value(py, &value, &format!("compile input `{key}`"), &mut budget)?;
-        result
-            .set_input(&key, value)
-            .map_err(PyTypeError::new_err)?;
+        pairs.push((key, value));
     }
-    Ok(result)
+    embed::CompileInputs::from_inputs(pairs).map_err(PyTypeError::new_err)
 }
 
-fn checked<T>(py: Python<'_>, result: Result<T, embed::Error>) -> PyResult<T> {
-    take_pending_base_exception()?;
+fn checked<T>(py: Python<'_>, run: impl FnOnce() -> Result<T, embed::Error>) -> PyResult<T> {
+    let frame = ExceptionFrame::enter();
+    let result = run();
+    if let Some(error) = frame.finish() {
+        return Err(error);
+    }
     result.map_err(|error| lamlet_error(py, error))
 }
 
@@ -206,10 +208,9 @@ fn compile_document(
     filename: &str,
     inputs: &embed::CompileInputs,
 ) -> PyResult<PyDocument> {
-    let doc = checked(
-        py,
-        engine.check_with(SourceFile::new(filename, source), inputs),
-    )?;
+    let doc = checked(py, || {
+        engine.check_with(SourceFile::new(filename, source), inputs)
+    })?;
     Ok(PyDocument {
         core: ThreadBound::new(Rc::new(DocumentCore { engine, doc })),
     })
@@ -220,10 +221,9 @@ fn render_document(py: Python<'_>, core: &DocumentCore) -> PyResult<String> {
         .engine
         .instance(&core.doc)
         .map_err(|error| lamlet_error(py, error))?;
-    checked(
-        py,
-        core.doc.render_with_text(&mut instance, MAX_RENDER_BYTES),
-    )
+    checked(py, || {
+        core.doc.render_with_text(&mut instance, MAX_RENDER_BYTES)
+    })
 }
 
 /// Lamlet's Engine: package, options, and budget configuration shared by documents.
@@ -279,13 +279,12 @@ impl PyEngine {
             let mut state = thread(py, self.state.borrow_mut())?;
             state.snapshot(py)?
         };
-        let doc = checked(
-            py,
+        let doc = checked(py, || {
             snapshot.check_interface(SourceFile::new(
                 filename.unwrap_or(DEFAULT_FILENAME),
                 source,
-            )),
-        )?;
+            ))
+        })?;
         Ok(PyDocument {
             core: ThreadBound::new(Rc::new(DocumentCore {
                 engine: snapshot,
@@ -473,7 +472,7 @@ impl PyInstance {
                 python_to_value(py, &arg, &format!("argument {}", index + 1), &mut budget)
             })
             .collect::<PyResult<Vec<Value>>>()?;
-        let value = checked(py, instance.call(&binding, values))?;
+        let value = checked(py, || instance.call(&binding, values))?;
         value_to_python(py, &value, &format!("result of `{name}`"), 1, &mut budget)
     }
 
@@ -481,7 +480,7 @@ impl PyInstance {
     fn render(&self, py: Python<'_>) -> PyResult<String> {
         let mut core = instance_access(py, self.core.try_borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
-        checked(py, doc.doc.render_with_text(instance, MAX_RENDER_BYTES))
+        checked(py, || doc.doc.render_with_text(instance, MAX_RENDER_BYTES))
     }
 
     /// Set a host input; it persists until removed.
@@ -535,7 +534,7 @@ impl PyInstance {
     fn evaluate(&self, py: Python<'_>) -> PyResult<Vec<(u32, Py<PyAny>)>> {
         let values = {
             let mut core = instance_access(py, self.core.try_borrow_mut())?;
-            checked(py, core.instance.evaluate())?
+            checked(py, || core.instance.evaluate())?
         };
         let mut budget = ConversionBudget::new();
         let mut converted = Vec::with_capacity(values.len());
