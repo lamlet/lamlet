@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use crate::host::{opaque, NativeCtx, NativeEntry, NativeRegistry, TIME_INPUT};
+pub use crate::host::{opaque, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
 pub use crate::package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use crate::source::{DiagKind, Diagnostic, Location};
 pub use crate::syntax::Availability;

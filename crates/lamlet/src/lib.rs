@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use host::{HostContext, NativeCtx, NativeEntry, NativeRegistry, Stage};
+pub use host::{HostContext, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, Stage};
 pub use package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use value::Value;
 pub use vm::{Limits, RuntimeError};
@@ -53,8 +53,8 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Require every Native/NativeType declaration to be backed by a linked registry entry. When false,
-    /// interface-only checking accepts unresolved stubs.
+    /// Require every Native declaration to have a linked implementation and every NativeType declaration to be
+    /// registered. When false, interface-only checking accepts unresolved declarations.
     pub require_linked: bool,
     pub static_limits: Limits,
 }
@@ -255,14 +255,18 @@ impl Instance {
             verify(c)?;
         }
         for req in &program.native_requirements {
-            let e = natives.entries.get(&req.api_id).ok_or_else(|| {
-                Diagnostic::new(DiagKind::Native, format!("native API `{}` required by the program is not registered", req.api_id), None)
-            })?;
-            if e.params != req.params || e.ret != req.ret || e.availability != req.availability {
-                return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
+            if let Some(e) = natives.entries.get(&req.api_id) {
+                if e.params != req.params || e.ret != req.ret || e.availability != req.availability {
+                    return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
+                }
             }
-            if e.callback.is_none() {
-                return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` has no implementation", req.api_id), None));
+            if !natives.has_implementation(&req.api_id) {
+                let message = if natives.entries.contains_key(&req.api_id) {
+                    format!("native API `{}` has no implementation", req.api_id)
+                } else {
+                    format!("native API `{}` required by the program is not registered", req.api_id)
+                };
+                return Err(Diagnostic::new(DiagKind::Native, message, None));
             }
         }
         let mut vm = vm::Vm::new(Stage::Runtime, natives, Limits::default());
@@ -353,4 +357,3 @@ impl Instance {
         self.vm.stats
     }
 }
-

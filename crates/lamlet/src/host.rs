@@ -49,6 +49,38 @@ pub struct NativeEntry {
     pub doc: Option<String>,
 }
 
+/// A native implementation supplied without contract metadata. The Lamlet `[Native ...]` declaration is then
+/// the contract; the backend only says how the API id is implemented and identifies that implementation.
+#[derive(Clone)]
+pub struct NativeImplementation {
+    pub api_id: String,
+    pub version: String,
+    pub capabilities: Vec<String>,
+    pub callback: NativeCallback,
+}
+
+/// The implementation an engine would call for an API id.
+pub(crate) enum NativeImplRef<'a> {
+    Entry(&'a NativeEntry),
+    Registered(&'a NativeImplementation),
+}
+
+impl NativeImplRef<'_> {
+    pub(crate) fn callback(&self) -> &NativeCallback {
+        match self {
+            NativeImplRef::Entry(e) => e.callback.as_ref().expect("an entry implementation has a callback"),
+            NativeImplRef::Registered(i) => &i.callback,
+        }
+    }
+
+    pub(crate) fn capabilities(&self) -> &[String] {
+        match self {
+            NativeImplRef::Entry(e) => &e.capabilities,
+            NativeImplRef::Registered(i) => &i.capabilities,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct NativeTypeEntry {
     pub type_id: String,
@@ -59,6 +91,8 @@ pub struct NativeTypeEntry {
 #[derive(Clone, Default)]
 pub struct NativeRegistry {
     pub entries: HashMap<String, NativeEntry>,
+    /// Implementations supplied without contract metadata; the declaration in a document supplies the contract.
+    pub implementations: HashMap<String, NativeImplementation>,
     pub types: HashMap<String, NativeTypeEntry>,
 }
 
@@ -102,6 +136,9 @@ impl NativeRegistry {
         if self.entries.contains_key(&entry.api_id) {
             return Err(format!("native API {:?} is already registered", entry.api_id));
         }
+        if self.implementations.contains_key(&entry.api_id) {
+            return Err(format!("native API {:?} already has an implementation", entry.api_id));
+        }
         for t in entry.params.iter().chain(std::iter::once(&entry.ret)) {
             self.check_marshalable(t)?;
         }
@@ -130,12 +167,48 @@ impl NativeRegistry {
         })
     }
 
+    /// Register an implementation for a native whose contract comes from a `[Native ...]` declaration.
+    pub fn register_implementation(&mut self, implementation: NativeImplementation) -> Result<(), String> {
+        if self.implementations.contains_key(&implementation.api_id)
+            || self.entries.get(&implementation.api_id).is_some_and(|e| e.callback.is_some())
+        {
+            return Err(format!("native API {:?} already has an implementation", implementation.api_id));
+        }
+        self.implementations.insert(implementation.api_id.clone(), implementation);
+        Ok(())
+    }
+
+    /// Register a callback for an API id declared in Lamlet source.
+    pub fn implement(
+        &mut self,
+        api_id: &str,
+        version: &str,
+        capabilities: Vec<String>,
+        callback: impl Fn(&mut NativeCtx, &[Value]) -> Result<Value, String> + 'static,
+    ) -> Result<(), String> {
+        self.register_implementation(NativeImplementation { api_id: api_id.into(), version: version.into(), capabilities, callback: Rc::new(callback) })
+    }
+
+    /// The implementation this registry would call, or `None` when the API id only has contract metadata.
+    pub(crate) fn implementation(&self, api_id: &str) -> Option<NativeImplRef<'_>> {
+        match self.entries.get(api_id) {
+            Some(entry) if entry.callback.is_some() => Some(NativeImplRef::Entry(entry)),
+            _ => self.implementations.get(api_id).map(NativeImplRef::Registered),
+        }
+    }
+
+    /// Whether an implementation is available to call for the API id.
+    pub fn has_implementation(&self, api_id: &str) -> bool {
+        self.implementation(api_id).is_some()
+    }
+
     /// Metadata without implementations, for interface-only checking.
     pub fn interface_only(&self) -> NativeRegistry {
         let mut r = self.clone();
         for e in r.entries.values_mut() {
             e.callback = None;
         }
+        r.implementations.clear();
         r
     }
 
@@ -171,6 +244,7 @@ impl NativeRegistry {
                 )
             })
             .collect();
+        ids.extend(self.implementations.values().map(|i| format!("impl {}@{}:{:?}", i.api_id, i.version, i.capabilities)));
         ids.extend(self.types.values().map(|t| format!("type {}@{}", t.type_id, t.version)));
         ids.sort();
         crate::fnv1a(ids.join("\n").as_bytes())

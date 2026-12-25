@@ -531,8 +531,13 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
 ## 9. Natives and host capabilities
 
 - **Declaration.** `[Native x T "api-id" A]` declares a callable whose concrete type `T` (static, fixed arity,
-  no function arguments and no recursive types in v1) and availability `A` must match the host registry
-  exactly.
+  no function arguments and no recursive types in v1) and availability `A`. A host implementation for the API
+  id must conform to the declaration; when the host also registers metadata for the id, it must match the
+  declaration exactly.
+- **Contracts.** The declaration is the contract. A backend may supply only an implementation by API id, with
+  its own version and capabilities. One API id has one contract in a program; two declarations that disagree
+  on parameters, result, or availability are an error. Linking requires an implementation for every declared
+  native API; interface-only checking does not.
 - **Effects.** `A = Runtime` or `A = Static` adds that capability to the function type. `Pure` adds nothing.
 - **Validation.** Arguments and results are checked against the declared descriptors at the boundary.
 - **Capabilities.** Named capabilities ("secrets") are granted per evaluation by the host context, and are

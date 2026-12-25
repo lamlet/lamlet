@@ -100,7 +100,7 @@ pub struct Session {
     pub sources: SourceMap,
     pub resolver: Rc<dyn Resolver>,
     pub natives: Rc<NativeRegistry>,
-    /// When true, every Native/NativeType declaration must be backed by a registry entry.
+    /// When true, every Native declaration must have an implementation and every NativeType must be registered.
     pub require_linked: bool,
     pub static_vm: Vm,
     packages: HashMap<String, Rc<PackageInfo>>,
@@ -721,6 +721,7 @@ impl<'s> Checker<'s> {
                 if params.iter().chain(std::iter::once(&ret)).any(|t| t.has_mu()) {
                     return Err(derr(DiagKind::Native, "recursive types in native arguments/results are not supported in v1", ty.span()));
                 }
+                let contract = (params.clone(), ret.clone(), *availability);
                 match self.s.natives.entries.get(api_id) {
                     Some(e) => {
                         if e.params != params || e.ret != ret {
@@ -747,16 +748,27 @@ impl<'s> Checker<'s> {
                                 *span,
                             ));
                         }
-                        if self.s.require_linked && e.callback.is_none() {
-                            return Err(derr(DiagKind::Native, format!("native `{}` has no linked implementation", api_id), *span));
-                        }
-                    }
-                    None if self.s.require_linked => {
-                        return Err(derr(DiagKind::Native, format!("native API `{}` is not registered", api_id), *span))
                     }
                     None => {}
                 }
-                self.s.native_requirements.insert(api_id.clone(), (params.clone(), ret.clone(), *availability));
+                if let Some(existing) = self.s.native_requirements.get(api_id) {
+                    if existing != &contract {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!("native API `{}` is declared with two different contracts", api_id),
+                            *span,
+                        ));
+                    }
+                }
+                if self.s.require_linked && !self.s.natives.has_implementation(api_id) {
+                    let message = if self.s.natives.entries.contains_key(api_id) {
+                        format!("native `{}` has no linked implementation", api_id)
+                    } else {
+                        format!("native API `{}` is not registered", api_id)
+                    };
+                    return Err(derr(DiagKind::Native, message, *span));
+                }
+                self.s.native_requirements.insert(api_id.clone(), contract);
                 let atoms = match availability {
                     Availability::Pure => 0,
                     Availability::Static => EFF_STATIC,
@@ -1337,4 +1349,3 @@ impl<'s> Checker<'s> {
 
 
 }
-
