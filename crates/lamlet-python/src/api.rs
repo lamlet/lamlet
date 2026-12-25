@@ -4,13 +4,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lamlet::embed::{self, SourceFile, Value};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyString, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
-use crate::error::{lamlet_error, thread_error};
+use crate::error::{lamlet_error, registry_error, thread_error};
 use crate::limits::PyLimits;
-use crate::thread::{ThreadBound, WrongThread};
+use crate::native::take_pending_base_exception;
+use crate::thread::{AccessError, ThreadBound, WrongThread};
 use crate::value::{python_to_value, value_to_python, ConversionBudget};
 
 const DEFAULT_FILENAME: &str = "<python>";
@@ -31,16 +32,25 @@ fn default_engine() -> Rc<embed::Engine> {
     })
 }
 
+struct PythonNative {
+    api_id: String,
+    version: String,
+    capabilities: Vec<String>,
+    callable: Py<PyAny>,
+}
+
 #[derive(Default)]
 struct EngineState {
     packages: Vec<embed::PackageSource>,
+    natives: Vec<PythonNative>,
+    require_linked: bool,
     static_limits: Option<embed::Limits>,
     default_limits: Option<embed::Limits>,
     snapshot: Option<Rc<embed::Engine>>,
 }
 
 impl EngineState {
-    fn snapshot(&mut self) -> Rc<embed::Engine> {
+    fn snapshot(&mut self, py: Python<'_>) -> PyResult<Rc<embed::Engine>> {
         if self.snapshot.is_none() {
             let mut engine = embed::Engine::new();
             let mut resolver = embed::MemoryResolver::new();
@@ -48,6 +58,19 @@ impl EngineState {
                 resolver.add_package(package.clone());
             }
             engine.set_resolver(resolver);
+            engine.options_mut().require_linked = self.require_linked;
+            for native in &self.natives {
+                let implementation = embed::NativeImplementation {
+                    api_id: native.api_id.clone(),
+                    version: native.version.clone(),
+                    capabilities: native.capabilities.clone(),
+                    callback: crate::native::callback(native.callable.clone_ref(py)),
+                };
+                engine
+                    .natives_mut()
+                    .set_implementation(implementation)
+                    .map_err(|message| registry_error(py, message))?;
+            }
             if let Some(limits) = &self.static_limits {
                 engine.options_mut().static_limits = limits.clone();
             }
@@ -56,7 +79,7 @@ impl EngineState {
             }
             self.snapshot = Some(Rc::new(engine));
         }
-        self.snapshot.clone().expect("snapshot was just set")
+        Ok(self.snapshot.clone().expect("snapshot was just set"))
     }
 }
 
@@ -100,15 +123,75 @@ fn thread<T>(py: Python<'_>, result: Result<T, WrongThread>) -> PyResult<T> {
     result.map_err(|_| thread_error(py, "this handle belongs to another thread"))
 }
 
+fn instance_access<T>(py: Python<'_>, result: Result<T, AccessError>) -> PyResult<T> {
+    result.map_err(|error| match error {
+        AccessError::WrongThread => thread_error(py, "this handle belongs to another thread"),
+        AccessError::Busy => PyRuntimeError::new_err("this instance is already being evaluated"),
+    })
+}
+
+fn parse_capabilities(capabilities: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(capabilities) = capabilities else {
+        return Ok(Vec::new());
+    };
+    if capabilities.cast::<PyString>().is_ok() {
+        return Err(PyTypeError::new_err(
+            "capabilities must be an iterable of names, not a string",
+        ));
+    }
+    let mut names = Vec::new();
+    for item in capabilities.try_iter()? {
+        let item = item?;
+        names.push(
+            item.extract::<String>()
+                .map_err(|_| PyTypeError::new_err("capability names must be strings"))?,
+        );
+    }
+    Ok(names)
+}
+
+fn parse_compile_inputs(
+    py: Python<'_>,
+    inputs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<embed::CompileInputs> {
+    let mut result = embed::CompileInputs::new();
+    let Some(inputs) = inputs else {
+        return Ok(result);
+    };
+    let mut budget = ConversionBudget::new();
+    for (key, value) in inputs.iter() {
+        let key = key
+            .extract::<String>()
+            .map_err(|_| PyTypeError::new_err("compile input keys must be strings"))?;
+        let value = python_to_value(
+            py,
+            &value,
+            &format!("compile input `{key}`"),
+            &mut budget,
+        )?;
+        result
+            .set_input(&key, value)
+            .map_err(PyTypeError::new_err)?;
+    }
+    Ok(result)
+}
+
+fn checked<T>(py: Python<'_>, result: Result<T, embed::Error>) -> PyResult<T> {
+    take_pending_base_exception()?;
+    result.map_err(|error| lamlet_error(py, error))
+}
+
 fn compile_document(
     py: Python<'_>,
     engine: Rc<embed::Engine>,
     source: &str,
     filename: &str,
+    inputs: &embed::CompileInputs,
 ) -> PyResult<PyDocument> {
-    let doc = engine
-        .check(SourceFile::new(filename, source))
-        .map_err(|error| lamlet_error(py, error))?;
+    let doc = checked(
+        py,
+        engine.check_with(SourceFile::new(filename, source), inputs),
+    )?;
     Ok(PyDocument {
         core: ThreadBound::new(Rc::new(DocumentCore { engine, doc })),
     })
@@ -119,9 +202,11 @@ fn render_document(py: Python<'_>, core: &DocumentCore) -> PyResult<String> {
         .engine
         .instance(&core.doc)
         .map_err(|error| lamlet_error(py, error))?;
-    core.doc
-        .render_with_text(&mut instance, MAX_RENDER_BYTES)
-        .map_err(|error| lamlet_error(py, error))
+    checked(
+        py,
+        core.doc
+            .render_with_text(&mut instance, MAX_RENDER_BYTES),
+    )
 }
 
 /// Lamlet's Engine: package, options, and budget configuration shared by documents.
@@ -141,15 +226,20 @@ impl PyEngine {
     }
 
     /// Check a document, using this engine's current configuration snapshot.
-    #[pyo3(signature = (source, *, filename=None))]
+    #[pyo3(signature = (source, *, filename=None, compile_inputs=None))]
     fn compile(
         &self,
         py: Python<'_>,
         source: &str,
         filename: Option<&str>,
+        compile_inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyDocument> {
-        let snapshot = thread(py, self.state.borrow_mut())?.snapshot();
-        compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME))
+        let snapshot = {
+            let mut state = thread(py, self.state.borrow_mut())?;
+            state.snapshot(py)?
+        };
+        let inputs = parse_compile_inputs(py, compile_inputs)?;
+        compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME), &inputs)
     }
 
     /// Add an in-memory package; later compilations see it, earlier documents keep their snapshot.
@@ -186,6 +276,45 @@ impl PyEngine {
         } else {
             state.packages.push(package);
         }
+        state.snapshot = None;
+        Ok(())
+    }
+
+    /// Add or replace a Python implementation for a native API id declared in Lamlet source.
+    #[pyo3(signature = (api_id, function, *, version="1", capabilities=None))]
+    fn add_native(
+        &self,
+        py: Python<'_>,
+        api_id: &str,
+        function: Py<PyAny>,
+        version: &str,
+        capabilities: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        thread(py, self.state.borrow())?;
+        if api_id.is_empty() {
+            return Err(PyTypeError::new_err("native API id must not be empty"));
+        }
+        if !function.bind(py).is_callable() {
+            return Err(PyTypeError::new_err("native implementation must be callable"));
+        }
+        let capabilities = parse_capabilities(capabilities)?;
+        let mut state = thread(py, self.state.borrow_mut())?;
+        state.natives.retain(|native| native.api_id != api_id);
+        state.natives.push(PythonNative {
+            api_id: api_id.to_owned(),
+            version: version.to_owned(),
+            capabilities,
+            callable: function,
+        });
+        state.snapshot = None;
+        Ok(())
+    }
+
+    /// Require every declared native to have an implementation while checking.
+    #[pyo3(signature = (require_linked,))]
+    fn set_require_linked(&self, py: Python<'_>, require_linked: bool) -> PyResult<()> {
+        let mut state = thread(py, self.state.borrow_mut())?;
+        state.require_linked = require_linked;
         state.snapshot = None;
         Ok(())
     }
@@ -250,7 +379,7 @@ impl PyInstance {
     /// Call a static top-level binding with converted arguments.
     #[pyo3(signature = (name, *args))]
     fn call(&self, py: Python<'_>, name: &str, args: Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
         let binding = doc
             .doc
@@ -264,25 +393,21 @@ impl PyInstance {
                 python_to_value(py, &arg, &format!("argument {}", index + 1), &mut budget)
             })
             .collect::<PyResult<Vec<Value>>>()?;
-        let value = instance
-            .call(&binding, values)
-            .map_err(|error| lamlet_error(py, error))?;
+        let value = checked(py, instance.call(&binding, values))?;
         value_to_python(py, &value, &format!("result of `{name}`"), 1, &mut budget)
     }
 
     /// Evaluate and render this instance's document with the plain-text formatter.
     fn render(&self, py: Python<'_>) -> PyResult<String> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         let InstanceCore { doc, instance } = &mut *core;
-        doc.doc
-            .render_with_text(instance, MAX_RENDER_BYTES)
-            .map_err(|error| lamlet_error(py, error))
+        checked(py, doc.doc.render_with_text(instance, MAX_RENDER_BYTES))
     }
 
     /// Set a host input; it persists until removed.
     #[pyo3(signature = (key, value))]
     fn set_input(&self, py: Python<'_>, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         let value = python_to_value(
             py,
             value,
@@ -298,7 +423,7 @@ impl PyInstance {
     /// Remove a host input.
     #[pyo3(signature = (key,))]
     fn remove_input(&self, py: Python<'_>, key: &str) -> PyResult<()> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         core.instance.remove_input(key);
         Ok(())
     }
@@ -306,14 +431,22 @@ impl PyInstance {
     /// Set the `std.time` input.
     #[pyo3(signature = (unix_seconds,))]
     fn set_time(&self, py: Python<'_>, unix_seconds: i64) -> PyResult<()> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         core.instance.set_time(unix_seconds);
+        Ok(())
+    }
+
+    /// Grant a capability to this instance for native implementations that require it.
+    #[pyo3(signature = (capability,))]
+    fn grant(&self, py: Python<'_>, capability: &str) -> PyResult<()> {
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
+        core.instance.grant(capability);
         Ok(())
     }
 
     /// Release package and execution state; inputs, time, and limits remain.
     fn reset(&self, py: Python<'_>) -> PyResult<()> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         core.instance.reset();
         Ok(())
     }
@@ -321,10 +454,8 @@ impl PyInstance {
     /// Evaluate every expression region and return its `(index, value)` pairs.
     fn evaluate(&self, py: Python<'_>) -> PyResult<Vec<(u32, Py<PyAny>)>> {
         let values = {
-            let mut core = thread(py, self.core.borrow_mut())?;
-            core.instance
-                .evaluate()
-                .map_err(|error| lamlet_error(py, error))?
+            let mut core = instance_access(py, self.core.try_borrow_mut())?;
+            checked(py, core.instance.evaluate())?
         };
         let mut budget = ConversionBudget::new();
         let mut converted = Vec::with_capacity(values.len());
@@ -338,7 +469,7 @@ impl PyInstance {
     /// Set this instance's runtime limits.
     #[pyo3(signature = (limits,))]
     fn set_limits(&self, py: Python<'_>, limits: PyRef<'_, PyLimits>) -> PyResult<()> {
-        let mut core = thread(py, self.core.borrow_mut())?;
+        let mut core = instance_access(py, self.core.try_borrow_mut())?;
         core.instance.set_limits(limits.to_embed());
         Ok(())
     }
@@ -346,29 +477,39 @@ impl PyInstance {
 
 /// Check a document with the current thread's default engine.
 #[pyfunction(name = "compile")]
-#[pyo3(signature = (source, *, filename=None))]
+#[pyo3(signature = (source, *, filename=None, compile_inputs=None))]
 pub(crate) fn py_compile(
     py: Python<'_>,
     source: &str,
     filename: Option<&str>,
+    compile_inputs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyDocument> {
+    let inputs = parse_compile_inputs(py, compile_inputs)?;
     compile_document(
         py,
         default_engine(),
         source,
         filename.unwrap_or(DEFAULT_FILENAME),
+        &inputs,
     )
 }
 
 /// Check and render a document with the current thread's default engine.
 #[pyfunction(name = "render")]
-#[pyo3(signature = (source, *, filename=None))]
-pub(crate) fn py_render(py: Python<'_>, source: &str, filename: Option<&str>) -> PyResult<String> {
+#[pyo3(signature = (source, *, filename=None, compile_inputs=None))]
+pub(crate) fn py_render(
+    py: Python<'_>,
+    source: &str,
+    filename: Option<&str>,
+    compile_inputs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let inputs = parse_compile_inputs(py, compile_inputs)?;
     let document = compile_document(
         py,
         default_engine(),
         source,
         filename.unwrap_or(DEFAULT_FILENAME),
+        &inputs,
     )?;
     let core = thread(py, document.core.borrow())?;
     render_document(py, &core)

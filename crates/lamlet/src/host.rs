@@ -178,6 +178,20 @@ impl NativeRegistry {
         Ok(())
     }
 
+    /// Install an implementation, replacing an existing one. If contract metadata for the id is registered, the
+    /// implementation adopts that contract; otherwise the declaration in Lamlet source is the contract.
+    pub fn set_implementation(&mut self, implementation: NativeImplementation) -> Result<(), String> {
+        if let Some(entry) = self.entries.get_mut(&implementation.api_id) {
+            entry.callback = Some(implementation.callback);
+            entry.version = implementation.version;
+            entry.capabilities = implementation.capabilities;
+            self.implementations.remove(&implementation.api_id);
+            return Ok(());
+        }
+        self.implementations.insert(implementation.api_id.clone(), implementation);
+        Ok(())
+    }
+
     /// Register a callback for an API id declared in Lamlet source.
     pub fn implement(
         &mut self,

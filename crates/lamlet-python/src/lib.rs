@@ -3,6 +3,7 @@
 mod api;
 mod error;
 mod limits;
+mod native;
 mod thread;
 mod value;
 
@@ -16,6 +17,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<api::PyDocument>()?;
     module.add_class::<api::PyInstance>()?;
     module.add_class::<limits::PyLimits>()?;
+    module.add_class::<native::PyNativeContext>()?;
     module.add_class::<value::Variant>()?;
     module.add_function(wrap_pyfunction!(api::py_compile, module)?)?;
     module.add_function(wrap_pyfunction!(api::py_render, module)?)?;

@@ -1,0 +1,258 @@
+import pytest
+
+import lamlet
+
+
+STATIC_SOURCE = """$[Import* std]
+$[Native limit {Fn {'} Int} "app.config/limit" Static]
+$[# LIMIT [% {limit}]]
+The limit is $LIMIT.
+"""
+
+
+def test_static_native_reads_compile_inputs() -> None:
+    engine = lamlet.Engine()
+    engine.add_native("app.config/limit", lambda ctx: ctx.input("limit"))
+    doc = engine.compile(STATIC_SOURCE, compile_inputs={"limit": 41})
+    assert doc.render() == "The limit is 41.\n"
+
+
+def test_compile_inputs_are_snapshotted() -> None:
+    engine = lamlet.Engine()
+    engine.add_native("app.config/limit", lambda ctx: ctx.input("limit"))
+    inputs = {"limit": 41}
+    doc = engine.compile(STATIC_SOURCE, compile_inputs=inputs)
+    inputs["limit"] = 99
+    assert doc.render() == "The limit is 41.\n"
+
+
+def test_nested_compile_inputs_arrive_as_python_values() -> None:
+    engine = lamlet.Engine()
+    engine.add_native(
+        "app.config/size",
+        lambda ctx: ctx.input("config")["size"],
+    )
+    source = """$[Import* std]
+$[Native size {Fn {'} Int} "app.config/size" Static]
+$[# SIZE [% {size}]]
+Size: $SIZE.
+"""
+    doc = engine.compile(source, compile_inputs={"config": {"size": 3}})
+    assert doc.render() == "Size: 3.\n"
+
+
+def test_runtime_native_calls() -> None:
+    engine = lamlet.Engine()
+
+    def leaves(ctx: lamlet.NativeContext, name: str) -> int:
+        if name == "oak":
+            return 42
+        raise ValueError(f"no tree named {name!r}")
+
+    engine.add_native("garden.count/leaves", leaves)
+    source = """$[Import* std]
+$[Native leaves {Fn {' String} Int} "garden.count/leaves" Pure]
+$[# {countLeaves name} {leaves name}]
+"""
+    instance = engine.compile(source).instance()
+    assert instance.call("countLeaves", "oak") == 42
+    with pytest.raises(lamlet.EvalError, match="no tree named 'fir'"):
+        instance.call("countLeaves", "fir")
+
+
+def test_native_values_convert_at_the_boundary() -> None:
+    engine = lamlet.Engine()
+    seen = []
+    engine.add_native("conv.sum", lambda ctx, xs: seen.append(xs) or sum(xs))
+    engine.add_native("conv.maybe", lambda ctx: lamlet.Variant("some", "x"))
+    engine.add_native("conv.rec", lambda ctx: {"a": 1, "b": "x"})
+    source = """$[Import* std]
+$[Native sum {Fn {' {List Int}} Int} "conv.sum" Pure]
+$[Native maybe {Fn {'} {Option String}} "conv.maybe" Pure]
+$[Native rec {Fn {'} {Struct {' {Field "a" Int} {Field "b" String}}}} "conv.rec" Pure]
+$[# {listSum} {sum {' 1 2 3}}]
+$[# {aMaybe} {maybe}]
+$[# {aRecord} {rec}]
+"""
+    instance = engine.compile(source).instance()
+    assert instance.call("listSum") == 6
+    assert seen == [[1, 2, 3]]
+    maybe = instance.call("aMaybe")
+    assert isinstance(maybe, lamlet.Variant)
+    assert (maybe.tag, maybe.payload) == ("some", "x")
+    assert instance.call("aRecord") == {"a": 1, "b": "x"}
+
+
+def test_native_context_reports_stage_and_inputs() -> None:
+    engine = lamlet.Engine()
+    seen = []
+
+    def probe(ctx: lamlet.NativeContext, value: int) -> int:
+        seen.append(
+            (
+                ctx.stage,
+                ctx.api_id,
+                ctx.has_input("settings"),
+                ctx.input("settings") if ctx.has_input("settings") else None,
+                tuple(sorted(ctx.capabilities)),
+            )
+        )
+        return value
+
+    engine.add_native("probe", probe)
+    source = """$[Import* std]
+$[Native probe {Fn {' Int} Int} "probe" Pure]
+$[# static [% {probe 1}]]
+$[# runtime {^ {value} {probe value}}]
+"""
+    doc = engine.compile(source, compile_inputs={"settings": 7})
+    assert seen == [("static", "probe", True, 7, ())]
+    instance = doc.instance()
+    instance.set_input("settings", 8)
+    assert instance.call("runtime", 2) == 2
+    assert seen[-1] == ("runtime", "probe", True, 8, ())
+
+
+def test_native_capabilities_are_checked_and_exposed() -> None:
+    engine = lamlet.Engine()
+    engine.add_native(
+        "vault.read",
+        lambda ctx: len(ctx.capabilities),
+        capabilities=["vault"],
+    )
+    source = """$[Import* std]
+$[Native read {Fn {'} Int} "vault.read" Runtime]
+$[# peek {^ {} {read}}]
+"""
+    instance = engine.compile(source).instance()
+    with pytest.raises(lamlet.EvalError, match='capability "vault"'):
+        instance.call("peek")
+    instance.grant("vault")
+    assert instance.call("peek") == 1
+
+
+def test_missing_implementations_and_require_linked() -> None:
+    source = """$[Import* std]
+$[Native read {Fn {'} Int} "missing.read" Runtime]
+"""
+    engine = lamlet.Engine()
+    engine.set_require_linked(True)
+    with pytest.raises(lamlet.CheckError, match="not registered"):
+        engine.compile(source)
+
+    engine.add_native("missing.read", lambda ctx: 1)
+    assert engine.compile(source).instance() is not None
+
+    engine = lamlet.Engine()
+    doc = engine.compile(source)
+    with pytest.raises(lamlet.LinkError, match="not registered"):
+        doc.render()
+
+
+def test_python_exceptions_become_native_errors() -> None:
+    engine = lamlet.Engine()
+    engine.add_native(
+        "errors.value",
+        lambda ctx: (_ for _ in ()).throw(ValueError("bad value")),
+    )
+    static_source = """$[Import* std]
+$[Native value {Fn {'} Int} "errors.value" Static]
+$[# VALUE [% {value}]]
+"""
+    with pytest.raises(lamlet.CheckError, match="bad value"):
+        engine.compile(static_source)
+
+    runtime_source = """$[Import* std]
+$[Native value {Fn {'} Int} "errors.value" Runtime]
+$[# getValue {^ {} {value}}]
+"""
+    instance = engine.compile(runtime_source).instance()
+    with pytest.raises(lamlet.EvalError, match="bad value"):
+        instance.call("getValue")
+
+
+def test_python_base_exceptions_propagate() -> None:
+    class StopNow(BaseException):
+        pass
+
+    engine = lamlet.Engine()
+
+    def stop(ctx: lamlet.NativeContext) -> int:
+        raise StopNow("stop now")
+
+    engine.add_native("errors.stop", stop)
+    static_source = """$[Import* std]
+$[Native stop {Fn {'} Int} "errors.stop" Static]
+$[# VALUE [% {stop}]]
+"""
+    with pytest.raises(StopNow, match="stop now"):
+        engine.compile(static_source)
+
+    runtime_source = """$[Import* std]
+$[Native stop {Fn {'} Int} "errors.stop" Runtime]
+$[# stopIt {^ {} {stop}}]
+"""
+    instance = engine.compile(runtime_source).instance()
+    with pytest.raises(StopNow, match="stop now"):
+        instance.call("stopIt")
+
+
+def test_reentering_the_same_instance_is_reported() -> None:
+    engine = lamlet.Engine()
+    box = {}
+
+    def reenter(ctx: lamlet.NativeContext) -> int:
+        return box["instance"].call("f")
+
+    engine.add_native("reenter", reenter)
+    source = """$[Import* std]
+$[Native reenter {Fn {'} Int} "reenter" Pure]
+$[# f {^ {} {reenter}}]
+"""
+    instance = engine.compile(source).instance()
+    box["instance"] = instance
+    with pytest.raises(lamlet.EvalError, match="already being evaluated"):
+        instance.call("f")
+
+
+def test_native_registration_is_validated() -> None:
+    engine = lamlet.Engine()
+    with pytest.raises(TypeError):
+        engine.add_native("", lambda ctx: 1)
+    with pytest.raises(TypeError):
+        engine.add_native("ok", 1)
+    with pytest.raises(TypeError):
+        engine.add_native("ok", lambda ctx: 1, capabilities="vault")
+    with pytest.raises(TypeError):
+        engine.add_native("ok", lambda ctx: 1, capabilities=[1])
+
+
+def test_compile_inputs_are_validated() -> None:
+    engine = lamlet.Engine()
+    with pytest.raises(TypeError):
+        engine.compile("", compile_inputs={1: 2})
+    with pytest.raises(TypeError):
+        engine.compile("", compile_inputs={"value": {1, 2}})
+
+
+def test_engine_snapshots_isolate_native_registrations() -> None:
+    engine = lamlet.Engine()
+    engine.add_native("snapshot.value", lambda ctx: 1)
+    source = """$[Import* std]
+$[Native value {Fn {'} Int} "snapshot.value" Static]
+$[# VALUE [% {value}]]
+The value is $VALUE.
+"""
+    one = engine.compile(source)
+    engine.add_native("snapshot.value", lambda ctx: 2)
+    two = engine.compile(source)
+    assert one.render() == "The value is 1.\n"
+    assert two.render() == "The value is 2.\n"
+
+
+def test_compile_inputs_with_the_default_engine_are_accepted() -> None:
+    doc = lamlet.compile(
+        "$[# answer 1]\nThe answer is $answer.\n",
+        compile_inputs={"unused": 1},
+    )
+    assert doc.render() == "The answer is 1.\n"

@@ -1,6 +1,8 @@
 //! Native contracts declared in Lamlet and implementations supplied by a backend without metadata.
 
 use lamlet::embed::*;
+use lamlet::syntax::Availability;
+use std::rc::Rc;
 
 fn double_engine(version: &str) -> Engine {
     let mut engine = Engine::new();
@@ -136,4 +138,31 @@ fn an_api_id_has_at_most_one_implementation() {
         .implement("host.impl/one", "2", vec![], |_, _| Ok(Value::Unit))
         .unwrap_err();
     assert!(err.contains("already has an implementation"), "{}", err);
+}
+
+#[test]
+fn set_implementation_replaces_a_callback_but_keeps_its_contract() {
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .register_fn("host.impl/one", vec![], TypeDesc::Int, Availability::Pure, |_, _| {
+            Ok(Value::Int(1))
+        })
+        .unwrap();
+    engine
+        .natives_mut()
+        .set_implementation(NativeImplementation {
+            api_id: "host.impl/one".into(),
+            version: "2".into(),
+            capabilities: vec![],
+            callback: Rc::new(|_, _| Ok(Value::Int(2))),
+        })
+        .unwrap();
+    let source = r#"$[Import* std]
+$[Native one {Fn {'} Int} "host.impl/one" Pure]
+$[# VALUE [% {one}]]
+"#;
+    let doc = engine.check(SourceFile::new("one.lam", source)).unwrap();
+    assert_eq!(display(&doc.binding("VALUE").unwrap().value), "2");
+    assert_eq!(engine.natives().entries["host.impl/one"].version, "2");
 }

@@ -226,3 +226,12 @@ pub(crate) fn thread_error(py: Python<'_>, message: impl Into<String>) -> PyErr 
     let _ = value.setattr("kind", "thread");
     exception
 }
+
+/// The exception for a native registration failure with no Lamlet diagnostics.
+pub(crate) fn registry_error(py: Python<'_>, message: impl Into<String>) -> PyErr {
+    let exception = RegistryError::new_err(message.into());
+    let value = exception.value(py);
+    let _ = value.setattr("diagnostics", PyList::empty(py));
+    let _ = value.setattr("kind", "registry");
+    exception
+}
