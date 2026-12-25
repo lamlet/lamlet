@@ -6,6 +6,8 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ## Unreleased
 
+## 0.4.5 (2026-12-25)
+
 ### Added
 
 - Native declarations are contracts. `NativeRegistry::implement` and `NativeRegistry::register_implementation`

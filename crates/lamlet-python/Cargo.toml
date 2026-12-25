@@ -1,6 +1,6 @@
 [package]
 name = "lamlet-python"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 license = "MIT"
 description = "Python bindings for Lamlet"
@@ -11,5 +11,5 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-lamlet = { path = "../lamlet", version = "=0.4.4" }
+lamlet = { path = "../lamlet", version = "=0.4.5" }
 pyo3 = { version = "0.27.2", features = ["extension-module", "abi3-py311"] }

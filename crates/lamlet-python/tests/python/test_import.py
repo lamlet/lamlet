@@ -2,5 +2,5 @@ import lamlet
 
 
 def test_import_and_version() -> None:
-    assert lamlet.__version__ == "0.4.4"
+    assert lamlet.__version__ == "0.4.5"
     assert issubclass(lamlet.ThreadError, lamlet.LamletError)
