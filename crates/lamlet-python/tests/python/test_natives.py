@@ -307,18 +307,21 @@ $[# VALUE [% {value}]]
 """,
     )
     calls = []
+    completed = []
 
     def boom(ctx: lamlet.NativeContext) -> int:
         calls.append(len(calls) + 1)
         if len(calls) == 1:
             raise First("outer")
         inner.compile("The nested engine works.\n")
+        completed.append("inner")
         return 1
 
     outer.add_native("std.value", boom)
     with pytest.raises(First, match="outer"):
         outer.compile("$[Import* std]\nThe value is $VALUE.\n")
     assert calls == [1, 2]
+    assert completed == ["inner"]
 
 
 def test_reentering_the_same_instance_is_reported() -> None:

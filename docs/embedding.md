@@ -107,10 +107,12 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
 - `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives, and the native
-  registry snapshot used for linking), for caches.
-- A checked `Document` keeps the native registry snapshot it was checked with. `Engine::instance` links against
-  that snapshot, so changing the engine's natives later affects only later checks. An interface check retains the
-  engine's full snapshot even though checking itself uses metadata-only natives.
+  registry snapshot used when checking), for caches.
+- A checked `Document` records the native registry snapshot it was checked with, and its fingerprint includes
+  it. `Engine::instance` links against the receiving engine's current registry, but rejects the document unless
+  that registry provides the same implementation version and capabilities for every native the document uses.
+  A document checked without an implementation must be rechecked. An interface check retains the engine's full
+  snapshot even though checking itself uses metadata-only natives.
 
 ## 3. Instances
 

@@ -235,8 +235,9 @@ impl Engine {
         self
     }
 
-    /// The native registry, for registering host functions and types. Documents and instances created
-    /// earlier keep the registry they were made with.
+    /// The native registry, for registering host functions and types. Documents keep the registry snapshot
+    /// they were checked with; instances link against the engine's current registry after checking that it
+    /// matches the document's recorded implementations.
     pub fn natives_mut(&mut self) -> &mut NativeRegistry {
         *self.preludes.get_mut() = Default::default();
         Rc::make_mut(&mut self.natives)
@@ -346,17 +347,64 @@ impl Engine {
         (c.prelude.clone(), c.natives.clone(), options)
     }
 
-    /// A new runtime instance of a checked document, linked against the native registry the document was
-    /// checked with.
+    /// A new runtime instance of a checked document. Linking uses this engine's current native registry, but
+    /// requires it to match the implementation versions and capabilities recorded in the document's snapshot.
+    /// A document that was checked without an implementation must be rechecked.
     pub fn instance(&self, doc: &Document) -> Result<Instance, Error> {
         let sources = doc.inner.sources.clone();
         guard("linking", || {
-            let mut inner = crate::Instance::new(doc.inner.program.clone(), doc.natives.clone())
+            let mut inner = crate::Instance::new(doc.inner.program.clone(), self.natives.clone())
                 .map_err(|d| Error::new(ErrorKind::Link, vec![d], sources.clone()))?;
+            let link_error = |message: String| {
+                Error::new(
+                    ErrorKind::Link,
+                    vec![Diagnostic::new(DiagKind::Native, message, None)],
+                    sources.clone(),
+                )
+            };
+            for requirement in &doc.inner.program.native_requirements {
+                let expected = doc.natives.implementation(&requirement.api_id).ok_or_else(|| {
+                    link_error(format!(
+                        "document was checked without an implementation for native API `{}`; recheck it",
+                        requirement.api_id
+                    ))
+                })?;
+                let actual = self.natives.implementation(&requirement.api_id).ok_or_else(|| {
+                    link_error(format!(
+                        "native API `{}` is not implemented by this engine",
+                        requirement.api_id
+                    ))
+                })?;
+                if expected.version() != actual.version() {
+                    return Err(link_error(format!(
+                        "native API `{}` is implemented with version `{}` by this engine, but the document was checked with version `{}`; recheck the document",
+                        requirement.api_id,
+                        actual.version(),
+                        expected.version()
+                    )));
+                }
+                if !same_capabilities(expected.capabilities(), actual.capabilities()) {
+                    return Err(link_error(format!(
+                        "native API `{}` has different capabilities than when the document was checked; recheck the document",
+                        requirement.api_id
+                    )));
+                }
+            }
             inner.set_limits(self.limits.clone());
             Ok(Instance { inner, sources: sources.clone(), poisoned: false })
         })
     }
+}
+
+fn same_capabilities(left: &[String], right: &[String]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left = left.to_vec();
+    let mut right = right.to_vec();
+    left.sort();
+    right.sort();
+    left == right
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -481,7 +529,7 @@ impl Document {
     }
 
     /// Identity of the compiled program: source, dependencies, language and bytecode versions, natives, and
-    /// the native registry snapshot used for linking.
+    /// the native registry snapshot used when checking.
     pub fn fingerprint(&self) -> u64 {
         self.inner.program.fingerprint
     }

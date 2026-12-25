@@ -132,8 +132,9 @@ to `T`; `T` drops when the last handle is gone.
 `engine.check_interface(file)` checks against the natives' declarations only and never calls them, so a build
 script or CI job can check documents without the host's runtime. Register natives with bodies that are never
 called (`host_build_check.rs` uses `unreachable!`). Its one limit: a `[% ...]` that calls a native needs the
-implementation, so it fails there. A document links against the native snapshot it was checked with; changing an
-implementation later affects only documents checked (or interface-checked) later.
+implementation, so it fails there. A document records the native snapshot it was checked with; linking uses the
+receiving engine's registry but rejects a different implementation version or capabilities for a native the
+document uses, so changing an implementation requires rechecking.
 
 `engine.options_mut().require_linked = true` (or `lamlet check --require-linked`) fails the check on a declared
 native that is not registered, instead of at `engine.instance`.

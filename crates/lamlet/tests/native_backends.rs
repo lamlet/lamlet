@@ -161,7 +161,7 @@ fn implementation_versions_are_part_of_the_fingerprint() {
 }
 
 #[test]
-fn documents_link_against_the_native_snapshot_they_were_checked_with() {
+fn instances_require_the_receiver_to_match_the_checked_implementation() {
     let source = r#"$[Import* std]
 $[Native value {Fn {'} Int} "host.snapshot/value" Pure]
 $[# ST [% {value}]]
@@ -186,13 +186,8 @@ $[# readValue {^ {} {value}}]
             callback: Rc::new(|_, _| Ok(Value::Int(2))),
         })
         .unwrap();
-    let mut old_instance = engine.instance(&one).unwrap();
-    assert_eq!(
-        old_instance
-            .call_typed::<_, i64>(&one.binding("readValue").unwrap(), ())
-            .unwrap(),
-        1
-    );
+    let err = engine.instance(&one).expect_err("changed implementation version");
+    assert!(err.to_string().contains("recheck the document"), "{}", err);
 
     let two = engine.check(SourceFile::new("snapshot.lam", source)).unwrap();
     assert_eq!(display(&two.binding("ST").unwrap().value), "2");
@@ -203,6 +198,69 @@ $[# readValue {^ {} {value}}]
             .unwrap(),
         2
     );
+}
+
+#[test]
+fn the_receiving_engine_controls_the_native_implementations_that_run() {
+    let source = r#"$[Import* std]
+$[Native value {Fn {'} Int} "host.iface/value" Runtime]
+$[# readValue {^ {} {value}}]
+"#;
+    let mut provider = Engine::new();
+    provider
+        .natives_mut()
+        .implement("host.iface/value", "1", vec![], |_, _| {
+            Ok(Value::Int(1))
+        })
+        .unwrap();
+    let doc = provider.check(SourceFile::new("iface.lam", source)).unwrap();
+
+    let empty = Engine::new();
+    let err = empty.instance(&doc).expect_err("receiver has no implementation");
+    assert!(err.to_string().contains("host.iface/value"), "{}", err);
+
+    let mut receiver = Engine::new();
+    receiver
+        .natives_mut()
+        .implement("host.iface/value", "1", vec![], |_, _| {
+            Ok(Value::Int(5))
+        })
+        .unwrap();
+    let mut instance = receiver.instance(&doc).unwrap();
+    assert_eq!(
+        instance
+            .call_typed::<_, i64>(&doc.binding("readValue").unwrap(), ())
+            .unwrap(),
+        5
+    );
+
+    let mut wrong_version = Engine::new();
+    wrong_version
+        .natives_mut()
+        .implement("host.iface/value", "2", vec![], |_, _| {
+            Ok(Value::Int(5))
+        })
+        .unwrap();
+    let err = wrong_version.instance(&doc).expect_err("receiver version mismatch");
+    assert!(err.to_string().contains("checked with version `1`"), "{}", err);
+
+    let mut different_requirements = Engine::new();
+    different_requirements
+        .natives_mut()
+        .implement("host.iface/value", "1", vec!["vault".into()], |_, _| {
+            Ok(Value::Int(5))
+        })
+        .unwrap();
+    let err = different_requirements
+        .instance(&doc)
+        .expect_err("receiver capability mismatch");
+    assert!(err.to_string().contains("different capabilities"), "{}", err);
+
+    let unchecked = Engine::new()
+        .check(SourceFile::new("iface.lam", source))
+        .unwrap();
+    let err = receiver.instance(&unchecked).expect_err("document had no implementation at check");
+    assert!(err.to_string().contains("checked without an implementation"), "{}", err);
 }
 
 #[test]
@@ -225,6 +283,7 @@ $[# readValue {^ {} {value}}]
         .check_interface(SourceFile::new("iface.lam", source))
         .unwrap();
     assert_ne!(one.fingerprint(), absent.fingerprint());
+    let mut one_instance = engine.instance(&one).unwrap();
     engine
         .natives_mut()
         .set_implementation(NativeImplementation {
@@ -238,7 +297,6 @@ $[# readValue {^ {} {value}}]
         .check_interface(SourceFile::new("iface.lam", source))
         .unwrap();
     assert_ne!(one.fingerprint(), two.fingerprint());
-    let mut one_instance = engine.instance(&one).unwrap();
     let mut two_instance = engine.instance(&two).unwrap();
     assert_eq!(
         one_instance

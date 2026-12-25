@@ -24,9 +24,10 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 - `Options::require_linked` requires a linked implementation for each native declaration; interface-only checking
   accepts declarations without implementations.
-- A checked `Document` retains the native registry snapshot it was checked with, and `Engine::instance` links
-  against that snapshot. Later registry changes affect only later checks. Interface-checked documents include
-  the retained implementations' versions and capabilities in their fingerprint.
+- A checked `Document` retains the native registry snapshot it was checked with. `Engine::instance` links against
+  the receiving engine's registry but rejects a different implementation version or capabilities for a native
+  the document uses; a document checked without an implementation must be rechecked. Interface-checked documents
+  include the retained implementations' versions and capabilities in their fingerprint.
 - Native declarations reject function-typed and recursive signature types; linking also requires every opaque
   type used by a native signature to be registered.
 - Preparation-input identity includes recursive type bodies structurally, and bulk input construction hashes

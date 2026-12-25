@@ -80,6 +80,13 @@ impl NativeImplRef<'_> {
             NativeImplRef::Registered(i) => &i.capabilities,
         }
     }
+
+    pub(crate) fn version(&self) -> &str {
+        match self {
+            NativeImplRef::Entry(e) => &e.version,
+            NativeImplRef::Registered(i) => &i.version,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -560,7 +567,11 @@ fn encode_compile_type(ty: &TypeDesc, hash: &mut InputHash) {
         }
         TypeDesc::Mu(definition, args) => {
             hash.tag(12);
+            hash.string(&definition.name);
             hash.len(definition.params.len() as u64);
+            for param in &definition.params {
+                hash.string(param);
+            }
             encode_compile_type(&definition.body, hash);
             hash.len(args.len() as u64);
             for arg in args {

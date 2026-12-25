@@ -61,9 +61,11 @@ engine.compile(source, compile_inputs={"size": 41})
 - Callbacks are held in Rust-side snapshots that are not part of CPython's cycle collector. A callback that
   captures its own `Engine`, `Document`, or `Instance` creates a reference cycle that Python cannot collect;
   avoid capturing handles in callbacks.
-- Snapshots isolate compiled documents from later registrations. A document keeps the implementations and
-  compile inputs it was checked with. An interface check keeps the full engine native snapshot, while checking
-  itself does not call implementations.
+- Snapshots isolate compiled documents from later registrations. A document records the implementations and
+  compile inputs it was checked with. Linking still uses the receiving engine's registry, but requires the
+  recorded implementation versions and capabilities for every native the document uses; a document checked
+  without an implementation must be rechecked. An interface check keeps the full engine native snapshot, while
+  checking itself does not call implementations.
 
 ## Tooling
 

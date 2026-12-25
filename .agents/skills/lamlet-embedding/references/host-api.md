@@ -147,10 +147,11 @@ let v = inst.call(&f, vec![Value::Int(21)], ctx, Limits::default())?;           
   checking. Inputs are separate from instance inputs, are part of the document fingerprint, and key the cached
   `std` preparation. Preparation grants no capabilities. `check_document_with`, `check_source_with`, and
   `Prelude::with_inputs` are the low-level forms.
-- **Document snapshots.** A checked `embed::Document` retains the `Rc<NativeRegistry>` it was checked with;
-  `engine.instance(&doc)` links against that snapshot. Changing the engine's natives later affects only later
-  checks. Interface checks retain the full engine registry as of the check, so an interface-checked document
-  can link when implementations already existed, and its fingerprint includes that registry's implementation
-  versions and capabilities.
+- **Document snapshots.** A checked `embed::Document` records the `Rc<NativeRegistry>` it was checked with and
+  its fingerprint. `engine.instance(&doc)` links against the receiving engine's current registry, but requires
+  that it provide the same implementation versions and capabilities for every native the document uses; a
+  document checked without an implementation must be rechecked. Interface checks retain the full engine registry
+  as of the check, so an interface-checked document can link when implementations already existed, and its
+  fingerprint includes that registry's implementation versions and capabilities.
 - **Interface-only checking.** `natives.interface_only()` keeps the metadata without implementations.
   `Options { require_linked: true, .. }` fails checking on unregistered natives.

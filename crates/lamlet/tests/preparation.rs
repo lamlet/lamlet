@@ -174,6 +174,27 @@ fn recursive_type_bodies_are_part_of_preparation_input_identity() {
 }
 
 #[test]
+fn recursive_type_names_are_part_of_preparation_input_identity() {
+    let recursive = |name: &str| {
+        Data::Type(TypeData::Recursive {
+            name: name.into(),
+            params: vec![],
+            body: Box::new(TypeData::Int),
+            args: vec![],
+        })
+        .to_value()
+        .unwrap()
+    };
+    let first = CompileInputs::new()
+        .with_input("value", recursive("SchemaA"))
+        .unwrap();
+    let second = CompileInputs::new()
+        .with_input("value", recursive("SchemaB"))
+        .unwrap();
+    assert_ne!(first.fingerprint(), second.fingerprint());
+}
+
+#[test]
 fn recursive_type_inputs_do_not_reuse_stale_std_preparation() {
     let mut engine = Engine::new();
     engine
