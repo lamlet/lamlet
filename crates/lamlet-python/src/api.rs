@@ -1,6 +1,6 @@
 //! The Python-facing Engine, Document, and Instance handles.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use lamlet::embed::{self, SourceFile, Value};
@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
-use crate::error::{lamlet_error, registry_error, thread_error};
+use crate::error::{check_error, lamlet_error, registry_error, thread_error};
 use crate::limits::PyLimits;
 use crate::native::take_pending_base_exception;
 use crate::thread::{AccessError, ThreadBound, WrongThread};
@@ -47,6 +47,15 @@ struct EngineState {
     static_limits: Option<embed::Limits>,
     default_limits: Option<embed::Limits>,
     snapshot: Option<Rc<embed::Engine>>,
+    checking: Rc<Cell<bool>>,
+}
+
+struct CompileGuard(Rc<Cell<bool>>);
+
+impl Drop for CompileGuard {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl EngineState {
@@ -121,6 +130,20 @@ struct InstanceCore {
 
 fn thread<T>(py: Python<'_>, result: Result<T, WrongThread>) -> PyResult<T> {
     result.map_err(|_| thread_error(py, "this handle belongs to another thread"))
+}
+
+fn begin_check(py: Python<'_>, state: &ThreadBound<EngineState>) -> PyResult<CompileGuard> {
+    let checking = {
+        let state = thread(py, state.borrow())?;
+        state.checking.clone()
+    };
+    if checking.replace(true) {
+        return Err(check_error(
+            py,
+            "cannot check with this engine while it is already checking a document",
+        ));
+    }
+    Ok(CompileGuard(checking))
 }
 
 fn instance_access<T>(py: Python<'_>, result: Result<T, AccessError>) -> PyResult<T> {
@@ -228,6 +251,7 @@ impl PyEngine {
         filename: Option<&str>,
         compile_inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyDocument> {
+        let _guard = begin_check(py, &self.state)?;
         let snapshot = {
             let mut state = thread(py, self.state.borrow_mut())?;
             state.snapshot(py)?
@@ -250,6 +274,7 @@ impl PyEngine {
         source: &str,
         filename: Option<&str>,
     ) -> PyResult<PyDocument> {
+        let _guard = begin_check(py, &self.state)?;
         let snapshot = {
             let mut state = thread(py, self.state.borrow_mut())?;
             state.snapshot(py)?

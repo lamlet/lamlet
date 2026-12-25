@@ -300,10 +300,23 @@ impl Engine {
             let inputs = if interface { &empty } else { inputs };
             let (prelude, natives, options) = self.prelude(interface, inputs);
             let source = file.into_source();
-            let inner = match prelude {
+            let mut inner = match prelude {
                 Some(p) => p.check(source)?,
                 None => crate::check_source_with(source, self.resolver.clone(), natives, &options, inputs)?,
             };
+            if interface {
+                let fingerprint = crate::fnv1a(
+                    format!("{:016x}:{:016x}", inner.program.fingerprint, self.natives.fingerprint()).as_bytes(),
+                );
+                let program = &inner.program;
+                inner.program = Rc::new(crate::Program {
+                    entry: program.entry.clone(),
+                    n_globals: program.n_globals,
+                    package_inits: program.package_inits.clone(),
+                    native_requirements: program.native_requirements.clone(),
+                    fingerprint,
+                });
+            }
             Ok(Document { inner, name, natives: self.natives.clone() })
         })
     }
@@ -467,7 +480,8 @@ impl Document {
         self.inner.dependencies.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect()
     }
 
-    /// Identity of the compiled program: source, dependencies, language and bytecode versions, natives.
+    /// Identity of the compiled program: source, dependencies, language and bytecode versions, natives, and
+    /// the native registry snapshot used for linking.
     pub fn fingerprint(&self) -> u64 {
         self.inner.program.fingerprint
     }

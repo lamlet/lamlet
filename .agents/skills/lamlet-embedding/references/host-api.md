@@ -150,6 +150,7 @@ let v = inst.call(&f, vec![Value::Int(21)], ctx, Limits::default())?;           
 - **Document snapshots.** A checked `embed::Document` retains the `Rc<NativeRegistry>` it was checked with;
   `engine.instance(&doc)` links against that snapshot. Changing the engine's natives later affects only later
   checks. Interface checks retain the full engine registry as of the check, so an interface-checked document
-  can link when implementations already existed.
+  can link when implementations already existed, and its fingerprint includes that registry's implementation
+  versions and capabilities.
 - **Interface-only checking.** `natives.interface_only()` keeps the metadata without implementations.
   `Options { require_linked: true, .. }` fails checking on unregistered natives.

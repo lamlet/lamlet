@@ -227,6 +227,71 @@ $[# stopIt {^ {} {stop}}]
         instance.call("stopIt")
 
 
+def test_first_base_exception_during_prelude_retry_is_preserved() -> None:
+    class First(BaseException):
+        pass
+
+    class Second(BaseException):
+        pass
+
+    engine = lamlet.Engine()
+    engine.add_package(
+        "std",
+        """$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "std.value" Static]
+$[# VALUE [% {value}]]
+""",
+    )
+    calls = []
+
+    def boom(ctx: lamlet.NativeContext) -> int:
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise First("first")
+        raise Second("second")
+
+    engine.add_native("std.value", boom)
+    with pytest.raises(First, match="first"):
+        engine.compile("$[Import* std]\nThe value is $VALUE.\n")
+    assert calls == [1, 2]
+
+
+def test_catching_an_inner_base_exception_leaves_no_pending_error() -> None:
+    class Inner(BaseException):
+        pass
+
+    inner = lamlet.Engine()
+
+    def raise_inner(ctx: lamlet.NativeContext) -> int:
+        raise Inner("inner")
+
+    inner.add_native("inner.value", raise_inner)
+    inner_source = """$[Import* std]
+$[Native value {Fn {'} Int} "inner.value" Static]
+$[# VALUE [% {value}]]
+"""
+    outer = lamlet.Engine()
+    errors = []
+
+    def read(ctx: lamlet.NativeContext) -> int:
+        try:
+            inner.compile(inner_source)
+        except Inner as error:
+            errors.append(str(error))
+        return 1
+
+    outer.add_native("outer.value", read)
+    source = """$[Import* std]
+$[Native value {Fn {'} Int} "outer.value" Static]
+$[# VALUE [% {value}]]
+The value is $VALUE.
+"""
+    doc = outer.compile(source)
+    assert doc.render() == "The value is 1.\n"
+    assert errors == ["inner"]
+
+
 def test_reentering_the_same_instance_is_reported() -> None:
     engine = lamlet.Engine()
     box = {}
@@ -286,6 +351,33 @@ $[# VALUE [% {value}]]
     engine.add_native("std.value", reenter)
     with pytest.raises(lamlet.CheckError, match="already checking"):
         engine.compile("$[Import* std]\nThe value is $VALUE.\n")
+
+
+def test_reentry_guard_survives_a_snapshot_invalidation() -> None:
+    engine = lamlet.Engine()
+    engine.add_package(
+        "std",
+        """$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "std.value" Static]
+$[# VALUE [% {value}]]
+""",
+    )
+    errors = []
+
+    def reenter(ctx: lamlet.NativeContext) -> int:
+        engine.add_native("dummy.value", lambda ctx: 1)
+        try:
+            engine.compile("plain text\n")
+        except lamlet.CheckError as error:
+            errors.append(str(error))
+        return 1
+
+    engine.add_native("std.value", reenter)
+    doc = engine.compile("$[Import* std]\nThe value is $VALUE.\n")
+    assert doc.render() == "The value is 1.\n"
+    assert len(errors) == 1
+    assert "already checking" in errors[0]
 
 
 def test_native_registration_is_validated() -> None:

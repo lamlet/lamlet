@@ -60,7 +60,8 @@ engine.compile(source, compile_inputs={"size": 41})
   captures its own `Engine`, `Document`, or `Instance` creates a reference cycle that Python cannot collect;
   avoid capturing handles in callbacks.
 - Snapshots isolate compiled documents from later registrations. A document keeps the implementations and
-  compile inputs it was checked with.
+  compile inputs it was checked with. An interface check keeps the full engine native snapshot, while checking
+  itself does not call implementations.
 
 ## Tooling
 

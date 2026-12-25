@@ -112,6 +112,25 @@ fn preparation_inputs_respect_the_data_depth_limit() {
 }
 
 #[test]
+fn preparation_grants_no_capabilities() {
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("test.prep/secret", "1", vec!["vault".into()], |_, _| {
+            Ok(Value::Int(1))
+        })
+        .unwrap();
+    let source = r#"$[Import* std]
+$[Native read {Fn {'} Int} "test.prep/secret" Static]
+$[# VALUE [% {read}]]
+"#;
+    let err = engine
+        .check_with(SourceFile::new("secret.lam", source), &CompileInputs::new())
+        .expect_err("static capability");
+    assert!(err.to_string().contains("capability \"vault\""), "{}", err);
+}
+
+#[test]
 fn preparation_fingerprint_includes_keys_and_values() {
     let one = CompileInputs::new()
         .with_input("a", Value::Int(1))

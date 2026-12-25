@@ -540,8 +540,8 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
   native API; interface-only checking does not.
 - **Effects.** `A = Runtime` or `A = Static` adds that capability to the function type. `Pure` adds nothing.
 - **Validation.** Arguments and results are checked against the declared descriptors at the boundary.
-- **Capabilities.** Named capabilities ("secrets") are granted per evaluation by the host context, and are
-  checked by the VM on every call.
+- **Capabilities.** Named capabilities ("secrets") are granted per runtime evaluation by the host context, and
+  are checked by the VM on every call. Preparation grants no capabilities.
 - **Opaque types.** `[NativeType x "id"]` declares an opaque type; its values are host handles.
 - **Preparation inputs.** A host may supply plain-data inputs to static evaluation. They are explicit,
   immutable for one check, separate from runtime host inputs, and part of the program fingerprint. They add no

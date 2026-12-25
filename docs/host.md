@@ -22,7 +22,8 @@ These rules apply to every host:
 
 - **Inputs** are explicit: function arguments, `HostContext` inputs read by runtime natives, or preparation
   inputs read by `Static`/`Pure` natives while checking. There are no ambient reads.
-- **Capabilities** are granted per evaluation (`HostContext::grant`) and checked on every native call.
+- **Capabilities** are granted per runtime evaluation (`HostContext::grant`) and checked on every native call.
+  Preparation grants no capabilities.
 - **Budgets** (`Limits`) apply to every evaluation and call. A failure is atomic: no partial outputs are
   returned.
 - **Values** cross the boundary as `lamlet::Value`:

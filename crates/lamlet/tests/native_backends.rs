@@ -206,6 +206,55 @@ $[# readValue {^ {} {value}}]
 }
 
 #[test]
+fn interface_checked_fingerprints_include_the_link_registry() {
+    let source = r#"$[Import* std]
+$[Native value {Fn {'} Int} "host.iface/value" Runtime]
+$[# readValue {^ {} {value}}]
+"#;
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("host.iface/value", "1", vec![], |_, _| {
+            Ok(Value::Int(1))
+        })
+        .unwrap();
+    let one = engine
+        .check_interface(SourceFile::new("iface.lam", source))
+        .unwrap();
+    let absent = Engine::new()
+        .check_interface(SourceFile::new("iface.lam", source))
+        .unwrap();
+    assert_ne!(one.fingerprint(), absent.fingerprint());
+    engine
+        .natives_mut()
+        .set_implementation(NativeImplementation {
+            api_id: "host.iface/value".into(),
+            version: "2".into(),
+            capabilities: vec![],
+            callback: Rc::new(|_, _| Ok(Value::Int(2))),
+        })
+        .unwrap();
+    let two = engine
+        .check_interface(SourceFile::new("iface.lam", source))
+        .unwrap();
+    assert_ne!(one.fingerprint(), two.fingerprint());
+    let mut one_instance = engine.instance(&one).unwrap();
+    let mut two_instance = engine.instance(&two).unwrap();
+    assert_eq!(
+        one_instance
+            .call_typed::<_, i64>(&one.binding("readValue").unwrap(), ())
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        two_instance
+            .call_typed::<_, i64>(&two.binding("readValue").unwrap(), ())
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn implementation_only_capabilities_are_enforced() {
     let mut engine = Engine::new();
     engine
@@ -281,6 +330,25 @@ fn replace_is_atomic_and_metadata_can_follow_an_implementation() {
         registry.entries["host.impl/one"].doc.as_deref(),
         Some("one")
     );
+    assert!(registry.has_implementation("host.impl/one"));
+
+    registry
+        .replace(NativeEntry {
+            api_id: "host.impl/one".into(),
+            version: "3".into(),
+            params: vec![],
+            ret: TypeDesc::Unit,
+            availability: Availability::Runtime,
+            capabilities: vec![],
+            callback: Some(Rc::new(|_, _| Ok(Value::Unit))),
+            doc: Some("replaced".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        registry.entries["host.impl/one"].doc.as_deref(),
+        Some("replaced")
+    );
+    assert!(!registry.implementations.contains_key("host.impl/one"));
     assert!(registry.has_implementation("host.impl/one"));
 }
 

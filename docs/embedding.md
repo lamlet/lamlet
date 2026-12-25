@@ -106,9 +106,11 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
   `doc.bindings()` lists them all.
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
-- `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives), for caches.
+- `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives, and the native
+  registry snapshot used for linking), for caches.
 - A checked `Document` keeps the native registry snapshot it was checked with. `Engine::instance` links against
-  that snapshot, so changing the engine's natives later affects only later checks.
+  that snapshot, so changing the engine's natives later affects only later checks. An interface check retains the
+  engine's full snapshot even though checking itself uses metadata-only natives.
 
 ## 3. Instances
 
@@ -178,6 +180,9 @@ natives.function("garden.calendar/today", |ctx, ()| ctx.input_as::<i64>("day")).
 The closure gets the native context and its arguments as one tuple (`()` for none). It returns
 `Result<T, String>`, where an `Err` becomes a diagnostic naming the function and the calling line. When the
 function may run is set on the builder:
+
+A native callback may call back into the host, including the engine. It cannot start another check with the same
+`Engine` while that engine is already checking a document; use a separate `Engine` for that.
 
 | Builder | Callable | Use it for |
 |---|---|---|
