@@ -28,6 +28,7 @@ use crate::source::{self, Segment, SourceMap};
 use crate::types::normalize_labeled;
 use crate::value::format_float;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
@@ -188,6 +189,8 @@ pub struct Engine {
     /// `std` checked once, for full checks (`[0]`) and interface checks (`[1]`). Cleared whenever the resolver,
     /// natives, or options change, and rebuilt when the resolver's `std` source changes.
     preludes: std::cell::RefCell<[Option<CachedPrelude>; 2]>,
+    /// Set while a check is running; a native callback cannot start another check on the same engine.
+    checking: Cell<bool>,
 }
 
 struct CachedPrelude {
@@ -196,6 +199,14 @@ struct CachedPrelude {
     /// `None` when `std` cannot be preloaded; checks then start fresh.
     prelude: Option<Rc<crate::Prelude>>,
     natives: Rc<NativeRegistry>,
+}
+
+struct CheckGuard<'a>(&'a Cell<bool>);
+
+impl Drop for CheckGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl Default for Engine {
@@ -213,6 +224,7 @@ impl Engine {
             options: Options::default(),
             limits: Limits::default(),
             preludes: Default::default(),
+            checking: Cell::new(false),
         }
     }
 
@@ -269,6 +281,19 @@ impl Engine {
     }
 
     fn check_mode(&self, file: SourceFile, interface: bool, inputs: &CompileInputs) -> Result<Document, Error> {
+        if self.checking.replace(true) {
+            let diagnostic = Diagnostic::new(
+                DiagKind::Static,
+                "cannot check with this engine while it is already checking a document",
+                None,
+            );
+            return Err(Error::new(
+                ErrorKind::Check,
+                vec![diagnostic],
+                Rc::new(SourceMap::default()),
+            ));
+        }
+        let _guard = CheckGuard(&self.checking);
         let name = file.name.clone();
         guard("checking", || {
             let empty = CompileInputs::default();
@@ -279,7 +304,7 @@ impl Engine {
                 Some(p) => p.check(source)?,
                 None => crate::check_source_with(source, self.resolver.clone(), natives, &options, inputs)?,
             };
-            Ok(Document { inner, name })
+            Ok(Document { inner, name, natives: self.natives.clone() })
         })
     }
 
@@ -308,11 +333,12 @@ impl Engine {
         (c.prelude.clone(), c.natives.clone(), options)
     }
 
-    /// A new runtime instance of a checked document, linked against this engine's natives.
+    /// A new runtime instance of a checked document, linked against the native registry the document was
+    /// checked with.
     pub fn instance(&self, doc: &Document) -> Result<Instance, Error> {
         let sources = doc.inner.sources.clone();
         guard("linking", || {
-            let mut inner = crate::Instance::new(doc.inner.program.clone(), self.natives.clone())
+            let mut inner = crate::Instance::new(doc.inner.program.clone(), doc.natives.clone())
                 .map_err(|d| Error::new(ErrorKind::Link, vec![d], sources.clone()))?;
             inner.set_limits(self.limits.clone());
             Ok(Instance { inner, sources: sources.clone(), poisoned: false })
@@ -374,6 +400,7 @@ impl fmt::Debug for Binding {
 pub struct Document {
     inner: crate::Document,
     name: String,
+    natives: Rc<NativeRegistry>,
 }
 
 impl Document {

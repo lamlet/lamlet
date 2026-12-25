@@ -5,8 +5,9 @@ This note records the design decisions for native interfaces implemented outside
 
 ## Contract and implementation
 
-A `[Native ...]` declaration is the authoritative contract: name, API id, parameter types, result type,
-availability, and documentation. A backend supplies only an implementation for that API id, together with its
+A `[Native ...]` declaration is the authoritative contract for its API id: parameter types, result type, and
+availability. The local name and documentation belong to the declaring scope, so the same API id may have
+different local names or docs. A backend supplies only an implementation for that API id, together with its
 version and runtime capabilities. It cannot change the contract.
 
 - One API id has one contract throughout a check. Two declarations that disagree on parameters, result, or
@@ -20,6 +21,8 @@ version and runtime capabilities. It cannot change the contract.
   that calls a native still fails there, because preparing it requires the implementation.
 - Capabilities stay host metadata for now; they do not require a syntax change. A future declaration annotation
   can move them into the contract if an interface needs to expose them.
+- Preparation grants no capabilities. A `Static` native, or a `Pure` native used while checking, that requires
+  a capability fails with a capability diagnostic; capabilities are granted per runtime instance.
 - An implementation's version is part of the fingerprint. Hosts must change it when the observable behaviour, or
   the data captured by a static implementation, changes.
 
@@ -48,8 +51,14 @@ engine.compile(source, compile_inputs={"size": 41})
 - The declaration decides availability; the backend cannot make a function callable at a different stage.
 - Core checking still validates stage, argument and result conformance, capabilities, and budgets. Python
   exceptions become native-call diagnostics, not panics.
-- Callbacks run under the GIL on the owning thread. Re-entering an engine or document is allowed only when its
-  state is not borrowed; re-entering the same instance is an error, not a panic.
+- A `Static` or `Pure` callback may run more than once during a check (for example when preparing `std` falls
+  back to a fresh check). Such callbacks must be deterministic and free of side effects.
+- Callbacks run under the GIL on the owning thread. A callback may call back into the engine or a document, but
+  it cannot start another check with the same engine while that engine is already checking; re-entering the
+  same instance is an error, not a panic.
+- Callbacks are held in Rust-side snapshots that are not part of CPython's cycle collector. A callback that
+  captures its own `Engine`, `Document`, or `Instance` creates a reference cycle that Python cannot collect;
+  avoid capturing handles in callbacks.
 - Snapshots isolate compiled documents from later registrations. A document keeps the implementations and
   compile inputs it was checked with.
 

@@ -89,6 +89,29 @@ fn preparation_inputs_must_be_plain_data() {
 }
 
 #[test]
+fn preparation_inputs_are_canonicalized() {
+    let mut negative = CompileInputs::new();
+    negative.set_input("x", Value::Float(-0.0)).unwrap();
+    match negative.input("x") {
+        Some(Value::Float(value)) => assert_eq!(value.to_bits(), 0.0f64.to_bits()),
+        other => panic!("unexpected input {other:?}"),
+    }
+    let positive = CompileInputs::new().with_input("x", Value::Float(0.0)).unwrap();
+    assert_eq!(negative.fingerprint(), positive.fingerprint());
+}
+
+#[test]
+fn preparation_inputs_respect_the_data_depth_limit() {
+    let mut value = Value::Unit;
+    for _ in 0..=MAX_TYPE_DEPTH {
+        value = Value::List(List::from_vec(vec![value]));
+    }
+    let mut inputs = CompileInputs::new();
+    let err = inputs.set_input("deep", value).unwrap_err();
+    assert!(err.contains("must be plain data"), "{err}");
+}
+
+#[test]
 fn preparation_fingerprint_includes_keys_and_values() {
     let one = CompileInputs::new()
         .with_input("a", Value::Int(1))

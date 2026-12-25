@@ -43,8 +43,8 @@ assert instance.call("emit", "LIMIT", 41) == "const LIMIT = 42;"
 assert instance.call("emit", "SIZE", 255) == "const SIZE = 256;"
 ```
 
-`filename` is used in diagnostics; it defaults to `<python>`. `lamlet.render(source, *, filename=None)` checks and
-renders in one call.
+`filename` is used in diagnostics; it defaults to `<python>`. `lamlet.render(source, *, filename=None,
+compile_inputs=None)` checks and renders in one call.
 
 ## Natives
 
@@ -86,7 +86,11 @@ the document fingerprint, so change the version when an implementation's observa
 `engine.set_require_linked(True)` makes a missing implementation a `CheckError` at compile time. Otherwise
 compiling still succeeds, and creating an instance fails with `LinkError`. `Instance.grant(name)` grants a
 capability required by a native registered with `capabilities=[...]`; without it a call fails with an
-`EvalError`.
+`EvalError`. Preparation grants no capabilities, so a `Static` native, or a `Pure` native used during checking,
+that requires one fails with a capability diagnostic.
+
+Python does not expose opaque native types. A document whose native signatures use `[NativeType ...]` cannot be
+linked from this binding; `set_require_linked(True)` reports the missing type registration while checking.
 
 Python exceptions raised by a callback become native-call diagnostics: a `CheckError` during preparation or an
 `EvalError` at runtime. Python `BaseException` subclasses that are not `Exception` subclasses, such as
@@ -94,10 +98,13 @@ Python exceptions raised by a callback become native-call diagnostics: a `CheckE
 but re-entering the same instance whose call is in progress raises a native error reporting that it is already
 being evaluated; it does not panic.
 
+A `Static` or `Pure` callback may run more than once during one check (for example when preparing `std` falls
+back to a fresh check). It must be deterministic and free of side effects.
+
 `Engine.compile_interface(source, *, filename=None)` checks against native declarations without requiring or
 calling implementations. It is the build-time and language-server path: a static native call still fails there,
 because preparing it needs the implementation. A `Document` produced this way can be turned into an instance when
-the engine does have the implementations.
+the engine already has the implementations; the document keeps the snapshot taken at the interface check.
 
 ## Engines, documents, and instances
 
@@ -218,7 +225,10 @@ thread raises `ThreadError` before its state is touched. Create separate engines
 thread instead; worker threads can each use the per-thread default engine. The binding does not release the GIL
 while Lamlet runs, so a long check or call blocks other Python threads. Native callbacks run with the GIL held on
 the owning thread. A callback may call back into the engine or a document; re-entering the same instance while
-its call is in progress is reported instead of panicking.
+its call is in progress is reported instead of panicking. A callback cannot start another check with the same
+engine while that engine is checking; use a different engine. Callbacks are stored in Rust-side snapshots, not
+in CPython's cycle collector: a callback that captures its own `Engine`, `Document`, or `Instance` forms a
+reference cycle that is not collected. Keep callbacks free of handle captures.
 
 The wheel targets GIL-enabled CPython. Free-threaded CPython is not supported yet. Keep handles on their owner
 thread: if the last Python reference is released on another thread, the binding leaks the native state rather

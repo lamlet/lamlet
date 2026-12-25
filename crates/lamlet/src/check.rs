@@ -753,8 +753,8 @@ impl<'s> Checker<'s> {
                         return Err(derr(DiagKind::Native, format!("a Native declaration needs a function type, not {}", other), ty.span()))
                     }
                 };
-                if params.iter().chain(std::iter::once(&ret)).any(|t| t.has_mu()) {
-                    return Err(derr(DiagKind::Native, "recursive types in native arguments/results are not supported in v1", ty.span()));
+                for t in params.iter().chain(std::iter::once(&ret)) {
+                    crate::host::native_signature_types(t).map_err(|message| derr(DiagKind::Native, message, ty.span()))?;
                 }
                 let contract = (params.clone(), ret.clone(), *availability);
                 if let Some(e) = self.s.natives.entries.get(api_id) {

@@ -296,6 +296,19 @@ impl Instance {
                     return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
                 }
             }
+            for t in req.params.iter().chain(std::iter::once(&req.ret)) {
+                for id in crate::host::native_signature_types(t)
+                    .map_err(|message| Diagnostic::new(DiagKind::Native, message, None))?
+                {
+                    if !natives.types.contains_key(&*id) {
+                        return Err(Diagnostic::new(
+                            DiagKind::Native,
+                            format!("native type `{}` used by `{}` is not registered", id, req.api_id),
+                            None,
+                        ));
+                    }
+                }
+            }
             if !natives.has_implementation(&req.api_id) {
                 let message = if natives.entries.contains_key(&req.api_id) {
                     format!("native API `{}` has no implementation", req.api_id)

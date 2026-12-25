@@ -107,6 +107,8 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
 - `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives), for caches.
+- A checked `Document` keeps the native registry snapshot it was checked with. `Engine::instance` links against
+  that snapshot, so changing the engine's natives later affects only later checks.
 
 ## 3. Instances
 
@@ -252,7 +254,8 @@ The native reads the value with `ctx.input("limit")` during static preparation. 
 plain data: functions and opaque host values are rejected. They are separate from the runtime inputs of an
 instance, and they are part of the document's fingerprint and of the cache key for prepared `std` state.
 `Engine::check` is the same as checking with no preparation inputs. `check_source_with` and
-`Prelude::with_inputs` are the corresponding low-level entry points.
+`Prelude::with_inputs` are the corresponding low-level entry points. Preparation grants no capabilities, so a
+preparation-stage native that requires one fails.
 
 ## 5. Checking at build time
 

@@ -163,12 +163,7 @@ fn parse_compile_inputs(
         let key = key
             .extract::<String>()
             .map_err(|_| PyTypeError::new_err("compile input keys must be strings"))?;
-        let value = python_to_value(
-            py,
-            &value,
-            &format!("compile input `{key}`"),
-            &mut budget,
-        )?;
+        let value = python_to_value(py, &value, &format!("compile input `{key}`"), &mut budget)?;
         result
             .set_input(&key, value)
             .map_err(PyTypeError::new_err)?;
@@ -204,8 +199,7 @@ fn render_document(py: Python<'_>, core: &DocumentCore) -> PyResult<String> {
         .map_err(|error| lamlet_error(py, error))?;
     checked(
         py,
-        core.doc
-            .render_with_text(&mut instance, MAX_RENDER_BYTES),
+        core.doc.render_with_text(&mut instance, MAX_RENDER_BYTES),
     )
 }
 
@@ -239,7 +233,13 @@ impl PyEngine {
             state.snapshot(py)?
         };
         let inputs = parse_compile_inputs(py, compile_inputs)?;
-        compile_document(py, snapshot, source, filename.unwrap_or(DEFAULT_FILENAME), &inputs)
+        compile_document(
+            py,
+            snapshot,
+            source,
+            filename.unwrap_or(DEFAULT_FILENAME),
+            &inputs,
+        )
     }
 
     /// Check a document against native declarations only, without requiring or calling implementations.
@@ -326,7 +326,9 @@ impl PyEngine {
             return Err(PyTypeError::new_err("native API id must not be empty"));
         }
         if !function.bind(py).is_callable() {
-            return Err(PyTypeError::new_err("native implementation must be callable"));
+            return Err(PyTypeError::new_err(
+                "native implementation must be callable",
+            ));
         }
         let capabilities = parse_capabilities(capabilities)?;
         let old_native;

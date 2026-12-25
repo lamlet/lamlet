@@ -24,6 +24,10 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 - `Options::require_linked` requires a linked implementation for each native declaration; interface-only checking
   accepts declarations without implementations.
+- A checked `Document` retains the native registry snapshot it was checked with, and `Engine::instance` links
+  against that snapshot. Later registry changes affect only later checks.
+- Native declarations reject function-typed and recursive signature types; linking also requires every opaque
+  type used by a native signature to be registered.
 
 ## 0.4.4 (2026-12-24)
 

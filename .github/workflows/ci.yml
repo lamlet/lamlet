@@ -68,6 +68,7 @@ jobs:
           /tmp/lamlet-venv/bin/python -m pytest -q "$GITHUB_WORKSPACE/crates/lamlet-python/tests/python"
           /tmp/lamlet-venv/bin/python "$GITHUB_WORKSPACE/crates/lamlet-python/examples/emit_constants.py" > /dev/null
           /tmp/lamlet-venv/bin/python "$GITHUB_WORKSPACE/crates/lamlet-python/examples/check_generated.py" > /dev/null
+          /tmp/lamlet-venv/bin/python "$GITHUB_WORKSPACE/crates/lamlet-python/examples/native_parameters.py" > /dev/null
 
   sdist:
     runs-on: ubuntu-latest

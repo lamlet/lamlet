@@ -134,6 +134,21 @@ $[# peek {^ {} {read}}]
     assert instance.call("peek") == 1
 
 
+def test_static_natives_cannot_require_capabilities() -> None:
+    engine = lamlet.Engine()
+    engine.add_native(
+        "vault.static",
+        lambda ctx: 1,
+        capabilities=["vault"],
+    )
+    source = """$[Import* std]
+$[Native read {Fn {'} Int} "vault.static" Static]
+$[# VALUE [% {read}]]
+"""
+    with pytest.raises(lamlet.CheckError, match='capability "vault"'):
+        engine.compile(source)
+
+
 def test_missing_implementations_and_require_linked() -> None:
     source = """$[Import* std]
 $[Native read {Fn {'} Int} "missing.read" Runtime]
@@ -171,6 +186,18 @@ $[# getValue {^ {} {value}}]
 """
     instance = engine.compile(runtime_source).instance()
     with pytest.raises(lamlet.EvalError, match="bad value"):
+        instance.call("getValue")
+
+
+def test_a_callback_result_is_checked_against_the_declaration() -> None:
+    engine = lamlet.Engine()
+    engine.add_native("errors.type", lambda ctx: "not an Int")
+    source = """$[Import* std]
+$[Native value {Fn {'} Int} "errors.type" Runtime]
+$[# getValue {^ {} {value}}]
+"""
+    instance = engine.compile(source).instance()
+    with pytest.raises(lamlet.EvalError, match="does not conform"):
         instance.call("getValue")
 
 
@@ -218,6 +245,49 @@ $[# f {^ {} {reenter}}]
         instance.call("f")
 
 
+def test_a_callback_cannot_reenter_the_engine_while_it_is_checking() -> None:
+    engine = lamlet.Engine()
+    errors = []
+
+    def reenter(ctx: lamlet.NativeContext) -> int:
+        try:
+            engine.compile("plain text\n")
+        except lamlet.CheckError as error:
+            errors.append(str(error))
+        return 1
+
+    engine.add_native("reenter.static", reenter)
+    source = """$[Import* std]
+$[Native read {Fn {'} Int} "reenter.static" Static]
+$[# VALUE [% {read}]]
+The value is $VALUE.
+"""
+    doc = engine.compile(source)
+    assert doc.render() == "The value is 1.\n"
+    assert len(errors) == 1
+    assert "already checking" in errors[0]
+
+
+def test_reentry_during_std_preparation_is_an_error_not_a_panic() -> None:
+    engine = lamlet.Engine()
+    engine.add_package(
+        "std",
+        """$[# Int K::intType]
+$[# Fn K::functionType]
+$[Native value {Fn {'} Int} "std.value" Static]
+$[# VALUE [% {value}]]
+""",
+    )
+
+    def reenter(ctx: lamlet.NativeContext) -> int:
+        engine.compile("plain text\n")
+        return 1
+
+    engine.add_native("std.value", reenter)
+    with pytest.raises(lamlet.CheckError, match="already checking"):
+        engine.compile("$[Import* std]\nThe value is $VALUE.\n")
+
+
 def test_native_registration_is_validated() -> None:
     engine = lamlet.Engine()
     with pytest.raises(TypeError):
@@ -260,6 +330,12 @@ def test_compile_inputs_with_the_default_engine_are_accepted() -> None:
     )
     assert doc.render() == "The answer is 1.\n"
 
+    rendered = lamlet.render(
+        "$[# answer 2]\nThe answer is $answer.\n",
+        compile_inputs={"unused": 2},
+    )
+    assert rendered == "The answer is 2.\n"
+
 
 def test_compile_interface_checks_without_implementations() -> None:
     source = """$[Import* std]
@@ -273,8 +349,26 @@ $[# readIt {^ {} {read}}]
         doc.instance()
 
     engine.add_native("iface.read", lambda ctx: 3)
+    with pytest.raises(lamlet.LinkError):
+        doc.instance()
     doc = engine.compile_interface(source)
     assert doc.instance().call("readIt") == 3
+
+
+def test_python_does_not_link_opaque_native_types() -> None:
+    source = """$[Import* std]
+$[NativeType Secret "host.secret/type"]
+$[Native read {Fn {'} Secret} "host.secret/read" Runtime]
+"""
+    engine = lamlet.Engine()
+    engine.add_native("host.secret/read", lambda ctx: None)
+    doc = engine.compile(source)
+    with pytest.raises(lamlet.LinkError, match="host.secret/type"):
+        doc.instance()
+
+    engine.set_require_linked(True)
+    with pytest.raises(lamlet.CheckError, match="host.secret/type"):
+        engine.compile(source)
 
 
 def test_interface_check_does_not_evaluate_static_natives() -> None:

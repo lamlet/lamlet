@@ -120,8 +120,14 @@ impl NativeRegistry {
 
     /// Replace (or add) an entry, for hosts that provide their own implementation of a standard API.
     pub fn replace(&mut self, entry: NativeEntry) -> Result<(), String> {
-        self.entries.remove(&entry.api_id);
-        self.register(entry)
+        for t in entry.params.iter().chain(std::iter::once(&entry.ret)) {
+            self.check_marshalable(t)?;
+        }
+        if entry.callback.is_some() {
+            self.implementations.remove(&entry.api_id);
+        }
+        self.entries.insert(entry.api_id.clone(), entry);
+        Ok(())
     }
 
     pub fn register_type(&mut self, type_id: &str, version: &str) -> Result<(), String> {
@@ -136,7 +142,7 @@ impl NativeRegistry {
         if self.entries.contains_key(&entry.api_id) {
             return Err(format!("native API {:?} is already registered", entry.api_id));
         }
-        if self.implementations.contains_key(&entry.api_id) {
+        if entry.callback.is_some() && self.implementations.contains_key(&entry.api_id) {
             return Err(format!("native API {:?} already has an implementation", entry.api_id));
         }
         for t in entry.params.iter().chain(std::iter::once(&entry.ret)) {
@@ -227,18 +233,12 @@ impl NativeRegistry {
     }
 
     fn check_marshalable(&self, t: &TypeDesc) -> Result<(), String> {
-        match t {
-            TypeDesc::Opaque(id) if !self.types.contains_key(&**id) => {
-                Err(format!("native type {:?} is used in a signature but not registered", id))
+        for id in native_signature_types(t)? {
+            if !self.types.contains_key(&*id) {
+                return Err(format!("native type {:?} is used in a signature but not registered", id));
             }
-            TypeDesc::Func(..) => Err("function-typed native arguments/results (callbacks) are not supported in v1".into()),
-            TypeDesc::Mu(..) | TypeDesc::Bound(_) | TypeDesc::Param(..) => {
-                Err("recursive types in native arguments/results are not supported in v1".into())
-            }
-            TypeDesc::List(t) => self.check_marshalable(t),
-            TypeDesc::Record(fs) | TypeDesc::Variant(fs) => fs.iter().try_for_each(|(_, t)| self.check_marshalable(t)),
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     /// Stable fingerprint of the registry metadata (for cache identity).
@@ -262,6 +262,34 @@ impl NativeRegistry {
         ids.extend(self.types.values().map(|t| format!("type {}@{}", t.type_id, t.version)));
         ids.sort();
         crate::fnv1a(ids.join("\n").as_bytes())
+    }
+}
+
+/// The opaque type ids in a native signature, rejecting shapes native calls cannot marshal.
+pub(crate) fn native_signature_types(t: &TypeDesc) -> Result<Vec<Rc<str>>, String> {
+    let mut ids = Vec::new();
+    collect_native_signature_types(t, &mut ids)?;
+    Ok(ids)
+}
+
+fn collect_native_signature_types(t: &TypeDesc, ids: &mut Vec<Rc<str>>) -> Result<(), String> {
+    match t {
+        TypeDesc::Func(..) => Err("function-typed native arguments/results (callbacks) are not supported in v1".into()),
+        TypeDesc::Mu(..) | TypeDesc::Bound(_) | TypeDesc::Param(..) => {
+            Err("recursive types in native arguments/results are not supported in v1".into())
+        }
+        TypeDesc::Opaque(id) => {
+            ids.push(id.clone());
+            Ok(())
+        }
+        TypeDesc::List(t) => collect_native_signature_types(t, ids),
+        TypeDesc::Record(fs) | TypeDesc::Variant(fs) => {
+            for (_, t) in fs {
+                collect_native_signature_types(t, ids)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -325,9 +353,11 @@ impl CompileInputs {
 
     /// Set a preparation input. Functions, native values, and opaque host values are rejected.
     pub fn set_input(&mut self, key: &str, value: Value) -> Result<(), String> {
-        if !is_plain_data(&value) {
-            return Err(format!("compile-time input {:?} must be plain data", key));
-        }
+        let data = crate::embed::Data::from_value(&value)
+            .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
+        let value = data
+            .to_value()
+            .map_err(|message| format!("compile-time input {:?} must be plain data: {}", key, message))?;
         self.inputs.insert(key.into(), value);
         self.fingerprint = self.compute_fingerprint()?;
         Ok(())

@@ -88,6 +88,41 @@ $[Native b {Fn {'} Int} "host.impl/double" Runtime]
 }
 
 #[test]
+fn one_api_id_may_have_several_local_names() {
+    let engine = double_engine("1");
+    let source = r#"$[Import* std]
+$[Native a {Fn {' Int} Int} "host.impl/double" Runtime]
+$[Native b {Fn {' Int} Int} "host.impl/double" Runtime]
+$[# {both x} {+ {a x} {b x}}]
+"#;
+    let doc = engine.check(SourceFile::new("alias.lam", source)).unwrap();
+    let mut instance = engine.instance(&doc).unwrap();
+    assert_eq!(
+        instance
+            .call_typed::<_, i64>(&doc.binding("both").unwrap(), (3,))
+            .unwrap(),
+        12
+    );
+}
+
+#[test]
+fn availability_is_part_of_the_native_contract() {
+    let engine = double_engine("1");
+    let source = r#"$[Import* std]
+$[Native a {Fn {' Int} Int} "host.impl/double" Runtime]
+$[Native b {Fn {' Int} Int} "host.impl/double" Pure]
+"#;
+    let err = engine
+        .check(SourceFile::new("availability.lam", source))
+        .expect_err("conflicting availability");
+    assert!(
+        err.to_string().contains("two different contracts"),
+        "{}",
+        err
+    );
+}
+
+#[test]
 fn declarations_conflict_with_preloaded_package_requirements() {
     let mut engine = Engine::new();
     let mut resolver = MemoryResolver::new();
@@ -123,6 +158,51 @@ fn implementation_versions_are_part_of_the_fingerprint() {
         .check(SourceFile::new("double.lam", DOUBLE_DOC))
         .unwrap();
     assert_ne!(doc_one.fingerprint(), doc_two.fingerprint());
+}
+
+#[test]
+fn documents_link_against_the_native_snapshot_they_were_checked_with() {
+    let source = r#"$[Import* std]
+$[Native value {Fn {'} Int} "host.snapshot/value" Pure]
+$[# ST [% {value}]]
+$[# readValue {^ {} {value}}]
+"#;
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("host.snapshot/value", "1", vec![], |_, _| {
+            Ok(Value::Int(1))
+        })
+        .unwrap();
+    let one = engine.check(SourceFile::new("snapshot.lam", source)).unwrap();
+    assert_eq!(display(&one.binding("ST").unwrap().value), "1");
+
+    engine
+        .natives_mut()
+        .set_implementation(NativeImplementation {
+            api_id: "host.snapshot/value".into(),
+            version: "2".into(),
+            capabilities: vec![],
+            callback: Rc::new(|_, _| Ok(Value::Int(2))),
+        })
+        .unwrap();
+    let mut old_instance = engine.instance(&one).unwrap();
+    assert_eq!(
+        old_instance
+            .call_typed::<_, i64>(&one.binding("readValue").unwrap(), ())
+            .unwrap(),
+        1
+    );
+
+    let two = engine.check(SourceFile::new("snapshot.lam", source)).unwrap();
+    assert_eq!(display(&two.binding("ST").unwrap().value), "2");
+    let mut new_instance = engine.instance(&two).unwrap();
+    assert_eq!(
+        new_instance
+            .call_typed::<_, i64>(&two.binding("readValue").unwrap(), ())
+            .unwrap(),
+        2
+    );
 }
 
 #[test]
@@ -163,6 +243,83 @@ fn an_api_id_has_at_most_one_implementation() {
         .implement("host.impl/one", "2", vec![], |_, _| Ok(Value::Unit))
         .unwrap_err();
     assert!(err.contains("already has an implementation"), "{}", err);
+}
+
+#[test]
+fn replace_is_atomic_and_metadata_can_follow_an_implementation() {
+    let mut registry = NativeRegistry::empty();
+    registry
+        .implement("host.impl/one", "1", vec![], |_, _| Ok(Value::Unit))
+        .unwrap();
+    registry
+        .register(NativeEntry {
+            api_id: "host.impl/one".into(),
+            version: "1".into(),
+            params: vec![],
+            ret: TypeDesc::Unit,
+            availability: Availability::Runtime,
+            capabilities: vec![],
+            callback: None,
+            doc: Some("one".into()),
+        })
+        .unwrap();
+    assert!(registry.entries.contains_key("host.impl/one"));
+    assert!(registry.has_implementation("host.impl/one"));
+
+    let invalid = NativeEntry {
+        api_id: "host.impl/one".into(),
+        version: "2".into(),
+        params: vec![TypeDesc::Func(vec![], Rc::new(TypeDesc::Int))],
+        ret: TypeDesc::Unit,
+        availability: Availability::Runtime,
+        capabilities: vec![],
+        callback: None,
+        doc: Some("invalid".into()),
+    };
+    assert!(registry.replace(invalid).is_err());
+    assert_eq!(
+        registry.entries["host.impl/one"].doc.as_deref(),
+        Some("one")
+    );
+    assert!(registry.has_implementation("host.impl/one"));
+}
+
+#[test]
+fn native_signatures_cannot_contain_function_types() {
+    let engine = Engine::new();
+    let source = r#"$[Import* std]
+$[Native apply {Fn {' {Fn {' Int} Int}} Int} "host.impl/apply" Runtime]
+"#;
+    let err = engine
+        .check(SourceFile::new("apply.lam", source))
+        .expect_err("function-typed native signature");
+    assert!(err.to_string().contains("function-typed"), "{}", err);
+}
+
+#[test]
+fn metadata_less_implementations_need_registered_opaque_types() {
+    let source = r#"$[Import* std]
+$[NativeType Secret "host.secret/type"]
+$[Native read {Fn {'} Secret} "host.impl/read" Runtime]
+"#;
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .implement("host.impl/read", "1", vec![], |_, _| {
+            Ok(Value::Unit)
+        })
+        .unwrap();
+    let doc = engine.check(SourceFile::new("secret.lam", source)).unwrap();
+    let err = engine.instance(&doc).expect_err("unregistered opaque type");
+    assert_eq!(err.kind(), ErrorKind::Link);
+    assert!(err.to_string().contains("host.secret/type"), "{}", err);
+
+    engine
+        .natives_mut()
+        .register_type("host.secret/type", "1")
+        .unwrap();
+    let doc = engine.check(SourceFile::new("secret.lam", source)).unwrap();
+    assert!(engine.instance(&doc).is_ok());
 }
 
 #[test]

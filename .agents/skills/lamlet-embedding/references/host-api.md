@@ -86,8 +86,8 @@ let data = Data::from_value(&value)?;                          // plain, Send + 
   Add `package` to a `MemoryResolver` (`resolver.add("host", &package, Exports::All)`), and documents use
   `[Import* host]`. Names come from the id's last segment (`make-widget` → `makeWidget`, type `widget` →
   `Widget`). `Opaque<T>` derefs to `&T`; `T`'s `Drop` runs when the last handle is gone.
-- **Build-time check.** `engine.check_interface(file)` uses native metadata only. A `[% ...]` that calls a
-  native fails it, because preparation needs the implementation.
+- **Build-time check.** `engine.check_interface(file)` checks declarations and native metadata without calling
+  implementations. A `[% ...]` that calls a native fails it, because preparation needs the implementation.
 
 ## Library internals (`crates/lamlet`, no dependencies)
 
@@ -135,8 +135,21 @@ let v = inst.call(&f, vec![Value::Int(21)], ctx, Limits::default())?;           
   defaults are in `Limits::default()`; preparation uses `Limits::static_default()`.
 - **Cancellation.** `inst.cancel_flag()` returns an `Arc<AtomicBool>` that stops a running evaluation.
 - **Native contracts.** A native is declared in source as
-  `[Native name {Fn {' A B} R} "api-id" Pure|Static|Runtime]`. The declaration must match the registry
-  exactly (types and availability). Function-typed native arguments are not supported in v1. Opaque host types
-  are declared with `[NativeType T "type-id"]` plus `NativeRegistry::register_type`.
+  `[Native name {Fn {' A B} R} "api-id" Pure|Static|Runtime]`. The declaration supplies the contract. If the
+  registry also has metadata for the id it must match (types and availability). A backend may supply only an
+  implementation with `natives.implement(api_id, version, capabilities, callback)` or a full `NativeEntry`.
+  Linking requires an implementation and requires every opaque type id in the signature to be registered with
+  `register_type`. `set_implementation` replaces an implementation while keeping registered metadata.
+  Function-typed native arguments are not supported in v1. Opaque host types are declared with
+  `[NativeType T "type-id"]` plus `NativeRegistry::register_type`.
+- **Preparation inputs.** `CompileInputs::set_input` stores plain data (validated and canonicalized through
+  `Data`); `engine.check_with(file, &inputs)` exposes it to `Static`/`Pure` natives through `ctx.input` during
+  checking. Inputs are separate from instance inputs, are part of the document fingerprint, and key the cached
+  `std` preparation. Preparation grants no capabilities. `check_document_with`, `check_source_with`, and
+  `Prelude::with_inputs` are the low-level forms.
+- **Document snapshots.** A checked `embed::Document` retains the `Rc<NativeRegistry>` it was checked with;
+  `engine.instance(&doc)` links against that snapshot. Changing the engine's natives later affects only later
+  checks. Interface checks retain the full engine registry as of the check, so an interface-checked document
+  can link when implementations already existed.
 - **Interface-only checking.** `natives.interface_only()` keeps the metadata without implementations.
   `Options { require_linked: true, .. }` fails checking on unregistered natives.

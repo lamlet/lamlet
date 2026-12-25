@@ -74,7 +74,9 @@ impl PyNativeContext {
     fn input(&self, py: Python<'_>, key: &str) -> PyResult<Py<PyAny>> {
         match self.inputs.bind(py).get_item(key)? {
             Some(value) => Ok(value.unbind()),
-            None => Err(PyKeyError::new_err(format!("host input {key:?} is not provided"))),
+            None => Err(PyKeyError::new_err(format!(
+                "host input {key:?} is not provided"
+            ))),
         }
     }
 
@@ -97,12 +99,24 @@ pub(crate) fn callback(callable: Py<PyAny>) -> NativeCallback {
     Rc::new(move |ctx, args| Python::attach(|py| call_python(py, &callable, ctx, args)))
 }
 
-fn call_python(py: Python<'_>, callable: &Py<PyAny>, ctx: &mut NativeCtx<'_>, args: &[Value]) -> Result<Value, String> {
+fn call_python(
+    py: Python<'_>,
+    callable: &Py<PyAny>,
+    ctx: &mut NativeCtx<'_>,
+    args: &[Value],
+) -> Result<Value, String> {
     match call_python_inner(py, callable, ctx, args) {
         Ok(value) => Ok(value),
         Err(error) => {
-            if error.is_instance_of::<PyBaseException>(py) && !error.is_instance_of::<PyException>(py) {
-                PENDING_BASE_EXCEPTION.with(|pending| *pending.borrow_mut() = Some(error));
+            if error.is_instance_of::<PyBaseException>(py)
+                && !error.is_instance_of::<PyException>(py)
+            {
+                PENDING_BASE_EXCEPTION.with(|pending| {
+                    let mut pending = pending.borrow_mut();
+                    if pending.is_none() {
+                        *pending = Some(error);
+                    }
+                });
                 Err("a Python base exception was raised".into())
             } else {
                 Err(format_python_error(&error))
@@ -111,16 +125,32 @@ fn call_python(py: Python<'_>, callable: &Py<PyAny>, ctx: &mut NativeCtx<'_>, ar
     }
 }
 
-fn call_python_inner(py: Python<'_>, callable: &Py<PyAny>, ctx: &NativeCtx<'_>, args: &[Value]) -> PyResult<Value> {
+fn call_python_inner(
+    py: Python<'_>,
+    callable: &Py<PyAny>,
+    ctx: &NativeCtx<'_>,
+    args: &[Value],
+) -> PyResult<Value> {
     let context = Py::new(py, PyNativeContext::from_ctx(py, ctx)?)?;
     let mut call_args = Vec::with_capacity(args.len() + 1);
     call_args.push(context.into_any());
     let mut budget = ConversionBudget::new();
     for (index, value) in args.iter().enumerate() {
-        call_args.push(value_to_python(py, value, &format!("argument {} of native `{}`", index + 1, ctx.api_id), 1, &mut budget)?);
+        call_args.push(value_to_python(
+            py,
+            value,
+            &format!("argument {} of native `{}`", index + 1, ctx.api_id),
+            1,
+            &mut budget,
+        )?);
     }
     let result = callable.bind(py).call1(PyTuple::new(py, call_args)?)?;
-    python_to_value(py, &result, &format!("result of native `{}`", ctx.api_id), &mut budget)
+    python_to_value(
+        py,
+        &result,
+        &format!("result of native `{}`", ctx.api_id),
+        &mut budget,
+    )
 }
 
 fn format_python_error(error: &PyErr) -> String {
