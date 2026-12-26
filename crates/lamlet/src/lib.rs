@@ -28,7 +28,7 @@ pub mod vm;
 
 use crate::bytecode::Code;
 use crate::check::{check_module, Access, Binding, ModuleMode, RegionInfo, Session};
-use crate::contract::HostContract;
+use crate::contract::{HostContract, MuConverter};
 use crate::source::{DiagKind, Diagnostic, Segment, SourceMap, Span};
 use crate::syntax::Availability;
 use crate::types::TypeDesc;
@@ -247,9 +247,10 @@ fn check_in(mut s: Session, file: source::SourceFile) -> Result<Document, Failur
         }
     }
     let mut contracts = BTreeMap::new();
+    let mut mu = MuConverter::new();
     for n in &out.own {
         if let Some(Binding::Value { scheme, def, .. }) = out.scope.get(n) {
-            let scheme = crate::contract::TypeScheme::from_ty(&s.tcx, &s.sources, &scheme.ty);
+            let scheme = crate::contract::TypeScheme::from_ty(&s.tcx, &s.sources, &scheme.ty, &mut mu);
             contracts.insert(n.clone(), HostContract::new(n.clone(), scheme, s.docs.get(def).cloned()));
         }
     }

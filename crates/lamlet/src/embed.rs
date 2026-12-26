@@ -35,7 +35,10 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub use crate::contract::{CaseConstraint, Constraints, ContractType, ContractVar, ContractVarKind, Effect, HostContract, TypeScheme, ValidationError};
+pub use crate::contract::{
+    CaseConstraint, Constraints, ContractMu, ContractType, ContractVar, ContractVarKind, Effect, HostContract, TypeScheme,
+    ValidationError,
+};
 pub use crate::host::{opaque, CompileInputs, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
 pub use crate::package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use crate::source::{DiagKind, Diagnostic, Location};

@@ -55,3 +55,16 @@ def test_missing_contract_is_a_value_error() -> None:
     with pytest.raises(ValueMismatchError) as raised:
         compile(SOURCE).contract("missing")
     assert "no contract" in str(raised.value)
+
+
+def test_recursive_contract_cycles_raise_instead_of_overflowing() -> None:
+    doc = compile(
+        """$[Import* std]
+$[Type {Id a} rollId unrollId a]
+$[Type Loop rollLoop unrollLoop {Id Loop}]
+""",
+        filename="loop.lam",
+    )
+    with pytest.raises(ContractError) as raised:
+        doc.contract("unrollLoop").validate(None)
+    assert "unfolds without consuming a value" in str(raised.value)

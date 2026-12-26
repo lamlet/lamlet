@@ -10,8 +10,9 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 - Inferred host contracts: `Document::contract`, `Document::contracts`, `HostContract`, and `TypeScheme` on
   the Rust embedding surface, with matching Python `Document.contract`, `Document.contracts`, and `Contract`
-  objects. A contract is a self-contained, `Send + Sync` scheme with constrained variables, resolved effects, and the
-  source origins of inferred field requirements; it is not a `TypeDesc`.
+  objects. A contract is a self-contained, `Send + Sync` scheme with constrained variables, resolved effects,
+  and the source origins of inferred field requirements; it is not a `TypeDesc`. Recursive type definitions
+  are shared while contracts are extracted, and resolved effects inside their bodies are retained.
 - Structural contract validation with nested paths, expected/received descriptions, and source locations, on
   both `HostContract` (Rust) and `Contract.validate` (Python). The Python failure is a `ContractError`
   (a `ValueMismatchError`) with structured path and origin attributes. Open record positions accept extra

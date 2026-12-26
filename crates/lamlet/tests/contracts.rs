@@ -1,6 +1,7 @@
 //! Inferred host contracts and structural validation.
 
 use lamlet::embed::*;
+use std::sync::Arc;
 
 fn check(source: &str) -> Document {
     Engine::new().check(SourceFile::new("contract.lam", source)).unwrap()
@@ -227,4 +228,86 @@ fn numeric_and_float_contracts_reject_non_finite_floats() {
     assert_eq!(error.expected, "Num");
     assert!(error.message.unwrap().contains("finite"));
     assert!(doc.contract("ratio").unwrap().validate(&Value::Float(f64::INFINITY)).is_err());
+}
+
+#[test]
+fn recursive_unfolding_without_progress_is_rejected() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[Type {Id a} rollId unrollId a]\n\
+         $[Type Loop rollLoop unrollLoop {Id Loop}]\n",
+    );
+    let contract = doc.contract("unrollLoop").unwrap();
+    let error = contract.validate(&Value::Unit).unwrap_err();
+    assert!(error.message.unwrap().contains("unfolds without consuming a value"));
+}
+
+#[test]
+fn recursive_contracts_retain_resolved_effects() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[Type Thunk rollThunk unrollThunk {Fn {'} Int}]\n\
+         $[Native tick {Fn {'} Int} \"test/tick\" Runtime]\n\
+         $[# boxed [% {rollThunk tick}]]\n",
+    );
+    let contract = doc.contract("boxed").unwrap();
+    let ContractType::Mu { def, .. } = contract.scheme().ty() else {
+        panic!("boxed should have a recursive contract type");
+    };
+    let ContractType::Fn { effect, .. } = &def.body else {
+        panic!("Thunk's body should be a function type");
+    };
+    assert!(effect.runtime);
+}
+
+#[test]
+fn recursive_type_definitions_share_their_converted_bodies() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[Type T0 r0 u0 Int]\n\
+         $[Type T1 r1 u1 {Struct {' {Field \"l\" T0} {Field \"r\" T0}}}]\n\
+         $[Type T2 r2 u2 {Struct {' {Field \"l\" T1} {Field \"r\" T1}}}]\n",
+    );
+    let contract = doc.contract("r2").unwrap();
+    let ContractType::Fn { params, .. } = contract.scheme().ty() else {
+        panic!("r2 should be a function");
+    };
+    let ContractType::Record(fields) = &params[0] else {
+        panic!("r2's unfolded parameter should be a record");
+    };
+    let defs: Vec<&Arc<ContractMu>> = fields
+        .iter()
+        .filter_map(|(_, ty)| match ty {
+            ContractType::Mu { def, .. } => Some(def),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(defs.len(), 2);
+    assert!(Arc::ptr_eq(defs[0], defs[1]), "the two T1 references must share one converted definition");
+
+    let r1 = doc.contract("r1").unwrap();
+    let ContractType::Fn { ret, .. } = r1.scheme().ty() else {
+        panic!("r1 should be a function");
+    };
+    let ContractType::Mu { def, .. } = &**ret else {
+        panic!("r1 should return T1");
+    };
+    assert!(Arc::ptr_eq(defs[0], def), "contracts for different bindings must share recursive definitions");
+}
+
+#[test]
+fn data_and_equality_walkers_enforce_value_depth() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[# {same x} {= x x}]\n\
+         $[# useData {: {^ {data} data} {Fn {' Data} Data}}]\n",
+    );
+    let mut deep = Value::Unit;
+    for _ in 0..110 {
+        deep = Value::List(List::from_vec(vec![deep]));
+    }
+    let same_error = doc.contract("same").unwrap().validate(&deep).unwrap_err();
+    assert!(same_error.message.unwrap().contains("nested deeper"));
+    let data_error = doc.contract("useData").unwrap().validate(&deep).unwrap_err();
+    assert!(data_error.message.unwrap().contains("nested deeper"));
 }

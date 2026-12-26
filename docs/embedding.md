@@ -120,8 +120,8 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 
 A contract is a self-contained description of the data a binding accepts. It is inferred from the same
 `has` constraints as the function type, but it is not a ground `TypeDesc`: it keeps variables, constraints,
-resolved capability effects, and, when known, the source locations of field requirements, and can be inspected without the
-checker or an instance.
+resolved capability effects, and, when known, the source locations of field requirements, and can be inspected
+without the checker or an instance.
 
 ```rust
 let doc = engine.check(SourceFile::new(
@@ -171,11 +171,13 @@ through supplied data at most 100 levels, the same value-nesting limit as `Data`
 recursive type for that data does not consume additional levels. Use contracts as a preflight for host data,
 not as a replacement for checking a document or for a typed native call boundary.
 
-Effects in a contract are the `Static`/`Runtime` capabilities resolved when the document was checked. The
-contract does not preserve an effect variable for a higher-order function parameter, so a capability that
-depends on a supplied function is not shown. Derived equality of the exposed types is syntactic: it includes
-variable indices, recursive-type names, provenance, and (for `HostContract`) the binding name and documentation.
-Use a semantic comparison, not `==`, if you are implementing template compatibility checking.
+Effects in a contract are the `Static`/`Runtime` capabilities resolved when the document was checked. Resolved
+effects inside recursive type bodies are retained, and repeated uses of a recursive definition share one
+thread-safe representation. The contract does not preserve an effect variable for a higher-order function
+parameter, so a capability that depends on a supplied function is not shown. Derived equality of the exposed
+types is syntactic: it includes variable indices, recursive-type names, provenance, and (for `HostContract`) the
+binding name and documentation. Use a semantic comparison, not `==`, if you are implementing template
+compatibility checking.
 
 ## 3. Instances
 

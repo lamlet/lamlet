@@ -7,12 +7,13 @@
 
 #![allow(clippy::result_large_err)]
 
-use crate::host::is_plain_data;
 use crate::source::{Location, SourceMap};
 use crate::types::*;
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// The kind of a variable in a contract scheme.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,10 +69,20 @@ pub struct CaseConstraint {
 
 /// The capabilities a function value may require. Contract extraction records the atoms resolved at check
 /// time; it does not preserve an effect variable for a higher-order function parameter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Effect {
     pub static_: bool,
     pub runtime: bool,
+}
+
+/// One shared recursive type definition, with the resolved effects of the functions in its body frozen into
+/// the body. Uses of the same definition with the same resolved effects share this value; differing effect
+/// instantiations get separate definitions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractMu {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: ContractType,
 }
 
 impl Effect {
@@ -114,8 +125,9 @@ pub enum ContractType {
     Record(Vec<(String, ContractType)>),
     Variant(Vec<(String, ContractType)>),
     Opaque(String),
-    /// A recursive type binding. Its body is closed except for its own `Bound` references.
-    Mu { name: String, params: Vec<String>, body: Box<ContractType>, args: Vec<ContractType> },
+    /// A use of a recursive type definition. The definition is shared between all uses that resolved to the
+    /// same effects.
+    Mu { def: Arc<ContractMu>, args: Vec<ContractType> },
     /// Inside a recursive type's body only: 0 is the type itself, `i` its `i`-th parameter.
     Bound(usize),
 }
@@ -145,12 +157,12 @@ impl TypeScheme {
 
     /// Derive a scheme from a checked type. Currently every free variable is quantified. Input declarations
     /// will introduce a second binder kind.
-    pub(crate) fn from_ty(tcx: &TypeCtx, sources: &SourceMap, ty: &Ty) -> TypeScheme {
-        let mut builder = Builder { tcx, sources, ids: Vec::new(), index: HashMap::new(), visited: HashSet::new() };
+    pub(crate) fn from_ty(tcx: &TypeCtx, sources: &SourceMap, ty: &Ty, mu: &mut MuConverter) -> TypeScheme {
+        let mut builder = Builder { tcx, sources, mu, ids: Vec::new(), index: HashMap::new(), visited: HashSet::new() };
         builder.collect(ty);
         let mut vars = Vec::with_capacity(builder.ids.len());
-        for id in &builder.ids {
-            vars.push(ContractVar { kind: ContractVarKind::Forall, constraints: builder.build_cons(*id, tcx.var_cons(*id)) });
+        for id in builder.ids.clone() {
+            vars.push(ContractVar { kind: ContractVarKind::Forall, constraints: builder.build_cons(id, tcx.var_cons(id)) });
         }
         let ty = builder.build(ty);
         TypeScheme { vars, ty }
@@ -164,10 +176,22 @@ impl TypeScheme {
 
     /// Validate a value against the scheme's full type.
     pub fn validate_value(&self, value: &Value) -> Result<(), ValidationError> {
-        self.validate_at(&self.ty, value, "value", 1)
+        self.validate_at_root(&self.ty, value, "value", 1)
     }
 
-    fn validate_at(&self, ty: &ContractType, value: &Value, path: &str, depth: usize) -> Result<(), ValidationError> {
+    fn validate_at_root(&self, ty: &ContractType, value: &Value, path: &str, depth: usize) -> Result<(), ValidationError> {
+        let mut active = Vec::new();
+        self.validate_at(ty, value, path, depth, &mut active)
+    }
+
+    fn validate_at(
+        &self,
+        ty: &ContractType,
+        value: &Value,
+        path: &str,
+        depth: usize,
+        active: &mut Vec<*const ContractMu>,
+    ) -> Result<(), ValidationError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(self.error(path, self.type_text(ty), "a value", "contract validation depth exceeded"));
         }
@@ -182,18 +206,15 @@ impl TypeScheme {
                 Value::Type(_) => Ok(()),
                 _ => Err(self.error(path, self.type_text(ty), value.type_name(), "")),
             },
-            ContractType::Data => {
-                if is_plain_data(value) {
-                    Ok(())
-                } else {
-                    Err(self.error(path, "plain data", value.type_name(), "type-erased data cannot contain functions or native values"))
-                }
-            }
+            ContractType::Data => match plain_data(value, depth) {
+                Ok(()) => Ok(()),
+                Err(message) => Err(self.error(path, "plain data", value.type_name(), message)),
+            },
             ContractType::List(elem) => match value {
                 Value::List(list) => {
                     for (i, item) in list.iter().enumerate() {
                         let child = format!("{}[{}]", path, i);
-                        self.validate_at(elem, &item, &child, depth + 1)?;
+                        self.validate_at_root(elem, &item, &child, depth + 1)?;
                     }
                     Ok(())
                 }
@@ -234,7 +255,7 @@ impl TypeScheme {
                     }
                     for (name, field_ty) in expected {
                         let actual_value = actual.iter().find(|(actual_name, _)| actual_name.as_ref() == name.as_str()).expect("field presence checked above");
-                        self.validate_at(field_ty, &actual_value.1, &record_field_path(path, name), depth + 1)?;
+                        self.validate_at_root(field_ty, &actual_value.1, &record_field_path(path, name), depth + 1)?;
                     }
                     Ok(())
                 }
@@ -242,7 +263,9 @@ impl TypeScheme {
             },
             ContractType::Variant(expected) => match value {
                 Value::Variant(actual) => match expected.iter().find(|(name, _)| name == &*actual.0) {
-                    Some((_, payload_ty)) => self.validate_at(payload_ty, &actual.1, &format!("{}#{}", path, actual.0), depth + 1),
+                    Some((_, payload_ty)) => {
+                        self.validate_at_root(payload_ty, &actual.1, &format!("{}#{}", path, actual.0), depth + 1)
+                    }
                     None => Err(self.error(
                         path,
                         self.type_text(ty),
@@ -256,7 +279,22 @@ impl TypeScheme {
                 Value::Opaque(v) if v.type_id.as_ref() == id.as_str() => Ok(()),
                 _ => Err(self.error(path, self.type_text(ty), value.type_name(), "")),
             },
-            ContractType::Mu { name, params, body, args } => self.validate_at(&unfold_mu(name, params, body, args), value, path, depth),
+            ContractType::Mu { def, args } => {
+                let ptr = Arc::as_ptr(def);
+                if active.contains(&ptr) {
+                    return Err(self.error(
+                        path,
+                        self.type_text(ty),
+                        value.type_name(),
+                        format!("recursive type `{}` unfolds without consuming a value", def.name),
+                    ));
+                }
+                active.push(ptr);
+                let unfolded = unfold_mu(def, args);
+                let result = self.validate_at(&unfolded, value, path, depth, active);
+                active.pop();
+                result
+            }
             ContractType::Bound(i) => Err(self.error(path, format!("a value of parameter {}", i), "a recursive type binder outside its type", "contract has an unbound recursive type reference")),
         }
     }
@@ -298,8 +336,10 @@ impl TypeScheme {
                 "the value must be an Int, finite Float, String, Bool, or Unit",
             ));
         }
-        if c.eq && !supports_equality(value) {
-            return Err(self.error(path, "Eq", value.type_name(), "the value does not support equality"));
+        if c.eq {
+            if let Err(message) = supports_equality(value, depth) {
+                return Err(self.error(path, "Eq", value.type_name(), message));
+            }
         }
 
         if !c.fields.is_empty() {
@@ -316,7 +356,7 @@ impl TypeScheme {
                             error.required_by = c.field_origins.get(name).cloned();
                             return Err(error);
                         };
-                        if let Err(mut error) = self.validate_at(field_ty, actual_value, &record_field_path(path, name), depth + 1) {
+                        if let Err(mut error) = self.validate_at_root(field_ty, actual_value, &record_field_path(path, name), depth + 1) {
                             if error.required_by.is_none() {
                                 error.required_by = c.field_origins.get(name).cloned();
                             }
@@ -344,7 +384,7 @@ impl TypeScheme {
                 Value::Variant(actual) => {
                     match shape.alts.iter().find(|(name, _)| name == &*actual.0) {
                         Some((_, payload_ty)) => {
-                            self.validate_at(payload_ty, &actual.1, &format!("{}#{}", path, actual.0), depth + 1)?;
+                            self.validate_at_root(payload_ty, &actual.1, &format!("{}#{}", path, actual.0), depth + 1)?;
                         }
                         None if shape.closed => {
                             return Err(self.error(
@@ -517,19 +557,46 @@ fn valid_float(f: f64) -> bool {
 
 /// Whether a runtime value can be compared by Lamlet's structural equality. Functions and native values are
 /// not comparable at any depth, and Floats must satisfy the runtime's finite/zero-normalization invariant.
-fn supports_equality(value: &Value) -> bool {
-    let mut work = vec![value.clone()];
-    while let Some(value) = work.pop() {
+/// The walk also enforces the documented host-value nesting limit.
+fn supports_equality(value: &Value, depth: usize) -> Result<(), &'static str> {
+    let mut work = vec![(value.clone(), depth)];
+    while let Some((value, depth)) = work.pop() {
+        if depth > MAX_TYPE_DEPTH {
+            return Err("the value is nested deeper than the contract validation limit");
+        }
         match &value {
-            Value::Float(f) if !valid_float(*f) => return false,
-            Value::Closure(_) | Value::Builtin(_) | Value::Label(_) | Value::Native(_) | Value::Opaque(_) => return false,
-            Value::List(list) => work.extend(list.iter()),
-            Value::Record(fields) => work.extend(fields.iter().map(|(_, v)| v.clone())),
-            Value::Variant(variant) => work.push(variant.1.clone()),
+            Value::Float(f) if !valid_float(*f) => return Err("the value does not support equality"),
+            Value::Closure(_) | Value::Builtin(_) | Value::Label(_) | Value::Native(_) | Value::Opaque(_) => {
+                return Err("the value does not support equality")
+            }
+            Value::List(list) => work.extend(list.iter().map(|value| (value, depth + 1))),
+            Value::Record(fields) => work.extend(fields.iter().map(|(_, value)| (value.clone(), depth + 1))),
+            Value::Variant(variant) => work.push((variant.1.clone(), depth + 1)),
             _ => {}
         }
     }
-    true
+    Ok(())
+}
+
+/// Whether a runtime value is plain host data, within the documented value-nesting limit.
+fn plain_data(value: &Value, depth: usize) -> Result<(), &'static str> {
+    let mut work = vec![(value.clone(), depth)];
+    while let Some((value, depth)) = work.pop() {
+        if depth > MAX_TYPE_DEPTH {
+            return Err("the value is nested deeper than the contract validation limit");
+        }
+        if !value.is_data() {
+            return Err("type-erased data cannot contain functions or native values");
+        }
+        match &value {
+            Value::Float(f) if !f.is_finite() => return Err("type-erased data cannot contain non-finite Floats"),
+            Value::List(list) => work.extend(list.iter().map(|value| (value, depth + 1))),
+            Value::Record(fields) => work.extend(fields.iter().map(|(_, value)| (value.clone(), depth + 1))),
+            Value::Variant(variant) => work.push((variant.1.clone(), depth + 1)),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn field_list(fields: &[(String, ContractType)]) -> String {
@@ -641,8 +708,8 @@ fn write_type<W: fmt::Write>(f: &mut W, ty: &ContractType) -> fmt::Result {
             write!(f, ">")
         }
         ContractType::Opaque(id) => write!(f, "Native({:?})", id),
-        ContractType::Mu { name, args, .. } => {
-            write!(f, "{}", name)?;
+        ContractType::Mu { def, args } => {
+            write!(f, "{}", def.name)?;
             if !args.is_empty() {
                 write!(f, "(")?;
                 for (i, arg) in args.iter().enumerate() {
@@ -719,7 +786,7 @@ impl HostContract {
     /// value of the binding's own type. Use [`HostContract::validate_args`] for other function arities.
     pub fn validate(&self, value: &Value) -> Result<(), ValidationError> {
         match &self.scheme.ty {
-            ContractType::Fn { params, .. } if params.len() == 1 => self.scheme.validate_at(&params[0], value, "value", 1),
+            ContractType::Fn { params, .. } if params.len() == 1 => self.scheme.validate_at_root(&params[0], value, "value", 1),
             ContractType::Fn { params, .. } => Err(ValidationError {
                 path: "value".into(),
                 expected: format!("{} argument{}", params.len(), if params.len() == 1 { "" } else { "s" }),
@@ -727,7 +794,7 @@ impl HostContract {
                 message: Some(format!("this contract is a function of {} arguments; use validate_args", params.len())),
                 required_by: None,
             }),
-            _ => self.scheme.validate_at(&self.scheme.ty, value, "value", 1),
+            _ => self.scheme.validate_at_root(&self.scheme.ty, value, "value", 1),
         }
     }
 
@@ -753,14 +820,14 @@ impl HostContract {
         }
         for (i, (param, arg)) in params.iter().zip(args).enumerate() {
             let path = if params.len() == 1 { "value".to_string() } else { format!("argument[{}]", i) };
-            self.scheme.validate_at(param, arg, &path, 1)?;
+            self.scheme.validate_at_root(param, arg, &path, 1)?;
         }
         Ok(())
     }
 
     /// Validate a value against the binding's full type (not as a function argument).
     pub fn validate_value(&self, value: &Value) -> Result<(), ValidationError> {
-        self.scheme.validate_at(&self.scheme.ty, value, "value", 1)
+        self.scheme.validate_at_root(&self.scheme.ty, value, "value", 1)
     }
 }
 
@@ -771,17 +838,12 @@ impl fmt::Display for HostContract {
 }
 
 /// Unfold a recursive type once, substituting its self reference and parameters.
-fn unfold_mu(name: &str, params: &[String], body: &ContractType, args: &[ContractType]) -> ContractType {
-    let self_type = ContractType::Mu {
-        name: name.to_string(),
-        params: params.to_vec(),
-        body: Box::new(body.clone()),
-        args: args.to_vec(),
-    };
+fn unfold_mu(def: &Arc<ContractMu>, args: &[ContractType]) -> ContractType {
+    let self_type = ContractType::Mu { def: def.clone(), args: args.to_vec() };
     let mut subst = Vec::with_capacity(args.len() + 1);
     subst.push(self_type);
     subst.extend(args.iter().cloned());
-    substitute_bound(body, &subst)
+    substitute_bound(&def.body, &subst)
 }
 
 fn substitute_bound(ty: &ContractType, subst: &[ContractType]) -> ContractType {
@@ -808,49 +870,88 @@ fn substitute_bound(ty: &ContractType, subst: &[ContractType]) -> ContractType {
             ContractType::Variant(fs.iter().map(|(n, t)| (n.clone(), substitute_bound(t, subst))).collect())
         }
         ContractType::Opaque(id) => ContractType::Opaque(id.clone()),
-        ContractType::Mu { name, params, body, args } => ContractType::Mu {
-            name: name.clone(),
-            params: params.clone(),
-            body: body.clone(),
-            args: args.iter().map(|a| substitute_bound(a, subst)).collect(),
-        },
+        ContractType::Mu { def, args } => {
+            ContractType::Mu { def: def.clone(), args: args.iter().map(|a| substitute_bound(a, subst)).collect() }
+        }
     }
 }
 
-/// Convert a ground descriptor (including recursive bodies) to a contract term. `Bound` references are
-/// preserved; `unfold_mu` substitutes them when validating.
-fn desc_to_contract(d: &TypeDesc) -> ContractType {
-    match d {
-        TypeDesc::Unit => ContractType::Unit,
-        TypeDesc::Bool => ContractType::Bool,
-        TypeDesc::Int => ContractType::Int,
-        TypeDesc::Float => ContractType::Float,
-        TypeDesc::String => ContractType::String,
-        TypeDesc::Type => ContractType::Type,
-        TypeDesc::Data => ContractType::Data,
-        TypeDesc::List(e) => ContractType::List(Box::new(desc_to_contract(e))),
-        TypeDesc::Func(ps, r) => ContractType::Fn {
-            params: ps.iter().map(desc_to_contract).collect(),
-            ret: Box::new(desc_to_contract(r)),
-            effect: Effect::default(),
-        },
-        TypeDesc::Record(fs) => ContractType::Record(fs.iter().map(|(n, t)| (n.to_string(), desc_to_contract(t))).collect()),
-        TypeDesc::Variant(fs) => ContractType::Variant(fs.iter().map(|(n, t)| (n.to_string(), desc_to_contract(t))).collect()),
-        TypeDesc::Opaque(id) => ContractType::Opaque(id.to_string()),
-        TypeDesc::Mu(def, args) => ContractType::Mu {
+/// Interns shared recursive definitions while contracts are extracted in one checking session. Definitions
+/// are keyed by their type declaration and the resolved effects of their function slots. Repeated references
+/// share one [`ContractMu`] instead of copying its body.
+pub(crate) struct MuConverter {
+    definitions: HashMap<(usize, Vec<Effect>), Arc<ContractMu>>,
+}
+
+impl MuConverter {
+    pub(crate) fn new() -> MuConverter {
+        MuConverter { definitions: HashMap::new() }
+    }
+
+    fn definition(&mut self, def: &Rc<MuDef>, effects: &[Effect]) -> Arc<ContractMu> {
+        let key = (Rc::as_ptr(def) as usize, effects.to_vec());
+        if let Some(definition) = self.definitions.get(&key) {
+            return definition.clone();
+        }
+        let mut cursor = 0;
+        let body = self.term_from_desc(&def.body, effects, &mut cursor);
+        debug_assert_eq!(cursor, effects.len(), "recursive contract effects are consumed in traversal order");
+        let definition = Arc::new(ContractMu {
             name: def.name.to_string(),
             params: def.params.iter().map(|p| p.to_string()).collect(),
-            body: Box::new(desc_to_contract(&def.body)),
-            args: args.iter().map(desc_to_contract).collect(),
-        },
-        TypeDesc::Bound(i) => ContractType::Bound(*i as usize),
-        TypeDesc::Param(..) => ContractType::Data,
+            body,
+        });
+        self.definitions.insert(key, definition.clone());
+        definition
+    }
+
+    fn term_from_desc(&mut self, d: &TypeDesc, effects: &[Effect], cursor: &mut usize) -> ContractType {
+        match d {
+            TypeDesc::Unit => ContractType::Unit,
+            TypeDesc::Bool => ContractType::Bool,
+            TypeDesc::Int => ContractType::Int,
+            TypeDesc::Float => ContractType::Float,
+            TypeDesc::String => ContractType::String,
+            TypeDesc::Type => ContractType::Type,
+            TypeDesc::Data => ContractType::Data,
+            TypeDesc::List(e) => ContractType::List(Box::new(self.term_from_desc(e, effects, cursor))),
+            TypeDesc::Func(ps, r) => {
+                let effect = *effects.get(*cursor).unwrap_or(&Effect::default());
+                *cursor += 1;
+                ContractType::Fn {
+                    params: ps.iter().map(|p| self.term_from_desc(p, effects, cursor)).collect(),
+                    ret: Box::new(self.term_from_desc(r, effects, cursor)),
+                    effect,
+                }
+            }
+            TypeDesc::Record(fs) => {
+                ContractType::Record(fs.iter().map(|(n, t)| (n.to_string(), self.term_from_desc(t, effects, cursor))).collect())
+            }
+            TypeDesc::Variant(fs) => {
+                ContractType::Variant(fs.iter().map(|(n, t)| (n.to_string(), self.term_from_desc(t, effects, cursor))).collect())
+            }
+            TypeDesc::Opaque(id) => ContractType::Opaque(id.to_string()),
+            TypeDesc::Mu(def, args) => {
+                let start = *cursor;
+                let end = (start + def.effs).min(effects.len());
+                *cursor = end;
+                let inner_effects = effects.get(start..end).unwrap_or(&[]);
+                let inner = self.definition(def, inner_effects);
+                ContractType::Mu {
+                    def: inner,
+                    args: args.iter().map(|a| self.term_from_desc(a, effects, cursor)).collect(),
+                }
+            }
+            TypeDesc::Bound(i) => ContractType::Bound(*i as usize),
+            TypeDesc::Param(..) => ContractType::Data,
+        }
     }
 }
 
 struct Builder<'a> {
     tcx: &'a TypeCtx,
     sources: &'a SourceMap,
+    mu: &'a mut MuConverter,
     ids: Vec<u32>,
     index: HashMap<u32, usize>,
     visited: HashSet<u32>,
@@ -902,7 +1003,7 @@ impl Builder<'_> {
         }
     }
 
-    fn build(&self, ty: &Ty) -> ContractType {
+    fn build(&mut self, ty: &Ty) -> ContractType {
         match self.tcx.resolve(ty) {
             Ty::Var(v) => ContractType::Var(self.index[&v]),
             Ty::Prim(p) => match p {
@@ -923,16 +1024,15 @@ impl Builder<'_> {
             Ty::Record(fs) => ContractType::Record(fs.iter().map(|(n, t)| (n.to_string(), self.build(t))).collect()),
             Ty::Variant(fs) => ContractType::Variant(fs.iter().map(|(n, t)| (n.to_string(), self.build(t))).collect()),
             Ty::Opaque(id) => ContractType::Opaque(id.to_string()),
-            Ty::Mu(def, args, _) => ContractType::Mu {
-                name: def.name.to_string(),
-                params: def.params.iter().map(|p| p.to_string()).collect(),
-                body: Box::new(desc_to_contract(&def.body)),
-                args: args.iter().map(|a| self.build(a)).collect(),
-            },
+            Ty::Mu(def, args, effects) => {
+                let effects: Vec<Effect> = effects.iter().map(|e| Effect::from_atoms(self.tcx.eff_atoms(*e))).collect();
+                let def = self.mu.definition(&def, &effects);
+                ContractType::Mu { def, args: args.iter().map(|a| self.build(a)).collect() }
+            }
         }
     }
 
-    fn build_cons(&self, id: u32, cons: &Cons) -> Constraints {
+    fn build_cons(&mut self, id: u32, cons: &Cons) -> Constraints {
         let mut fields: Vec<(String, ContractType)> = cons.fields.iter().map(|(n, t)| (n.to_string(), self.build(t))).collect();
         fields.sort_by(|a, b| a.0.cmp(&b.0));
         let mut field_origins = BTreeMap::new();
@@ -948,7 +1048,7 @@ impl Builder<'_> {
         Constraints { num: cons.num, eq: cons.eq, ord: cons.ord, scalar: cons.scalar, fields, alts, cases, handles, field_origins }
     }
 
-    fn build_case(&self, c: &Case) -> CaseConstraint {
+    fn build_case(&mut self, c: &Case) -> CaseConstraint {
         CaseConstraint {
             other: self.build(&c.other),
             result: self.build(&c.ret),

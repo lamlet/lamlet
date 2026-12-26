@@ -383,15 +383,18 @@ accepted variants instead.
 ## D19. Host contracts are not `TypeDesc`s
 
 **Decision.** A checked document derives a self-contained `TypeScheme` contract for its own top-level bindings.
-The contract keeps explicit variables, constraints, resolved capability effects, and the source origins of field requirements. A
-host can inspect it and validate candidate data; validation returns a path, expected and received descriptions,
-and an optional source location. `TypeDesc` is unchanged and remains the ground type representation.
+The contract keeps explicit variables, constraints, resolved capability effects, and the source origins of field
+requirements. A host can inspect it and validate candidate data; validation returns a path, expected and
+received descriptions, and an optional source location. `TypeDesc` is unchanged and remains the ground type
+representation.
 
 **Why.** `TypeDesc` is deliberately finite and ground: equality, hashing, serialization, native conformance, and
 computed `Type` values rely on that. Inference variables, constraint sets, and source locations cannot be added
-without changing those operations and exposing checker state. A contract is also different from a type: it
-answers "what does this binding need from this host value" for external data, including open records, rather
-than describing a value inside the language. Keeping a separate scheme lets both representations keep their
+without changing those operations and exposing checker state. Recursive definitions are shared between contract
+uses instead of expanded, so contract extraction preserves the sharing the checker already had. A contract is
+also different from a type: it answers "what does this binding need from this host value" for external data,
+including open records, rather than describing a value inside the language. Keeping a separate scheme lets both
+representations keep their
 invariant. Field-requirement origins travel with inference variables so a failed validation can say where the
 access came from; reconstructing that by scanning source afterwards would miss requirements propagated through
 generic functions and packages.
