@@ -2,7 +2,7 @@
 //!
 //! A contract is derived from the checker's inference types at the end of a check. It is a self-contained
 //! description: variable constraints live on explicit binders, not in the checker's mutable type context.
-//! It deliberately does not extend [`TypeDesc`](crate::types::TypeDesc), which remains the ground runtime and
+//! It deliberately does not extend [`TypeDesc`], which remains the ground runtime and
 //! compile-time type representation.
 
 #![allow(clippy::result_large_err)]
