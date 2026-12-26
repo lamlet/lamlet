@@ -401,11 +401,12 @@ generic functions and packages.
 
 **Limits.** Validation is structural. It checks required fields, alternatives, and primitive constraints, but it
 does not reconstruct complete ground types from erased values or prove that every occurrence of a variable has
-the same concrete type. That would need runtime type evidence, a separate and much larger change. Contract
-validation is therefore a host preflight, not a replacement for checking a document or for the typed native
-boundary. Effects are snapshotted when a contract is extracted, not effect-polymorphic, and field provenance is
-kept for requirements that remain on inferred variables rather than for closed record types or explicit
-ascription positions.
+the same concrete type. Function-typed positions and handler records are checked only for callability. That
+needs runtime type evidence for full signatures, a separate and much larger change. Contract validation is
+therefore a host preflight, not a replacement for checking a document or for the typed native boundary. Effects
+are snapshotted when a contract is extracted, not effect-polymorphic, and field provenance is kept for
+requirements that remain on inferred variables rather than for closed record types or explicit ascription
+positions.
 
 ## Known limitations
 

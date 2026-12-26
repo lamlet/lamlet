@@ -190,7 +190,7 @@ impl TypeScheme {
         value: &Value,
         path: &str,
         depth: usize,
-        active: &mut Vec<*const ContractMu>,
+        active: &mut Vec<(Arc<ContractMu>, Vec<ContractType>)>,
     ) -> Result<(), ValidationError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(self.error(path, self.type_text(ty), "a value", "contract validation depth exceeded"));
@@ -220,12 +220,13 @@ impl TypeScheme {
                 }
                 _ => Err(self.error(path, self.type_text(ty), value.type_name(), "")),
             },
-            ContractType::Fn { .. } => Err(self.error(
-                path,
-                self.type_text(ty),
-                value.type_name(),
-                "function values cannot be validated structurally; use the contract of the argument",
-            )),
+            ContractType::Fn { .. } => {
+                if value.is_callable() {
+                    Ok(())
+                } else {
+                    Err(self.error(path, self.type_text(ty), value.type_name(), "the value must be callable"))
+                }
+            }
             ContractType::Record(expected) => match value {
                 Value::Record(actual) => {
                     let mut missing: Option<(&str, &ContractType)> = None;
@@ -280,8 +281,10 @@ impl TypeScheme {
                 _ => Err(self.error(path, self.type_text(ty), value.type_name(), "")),
             },
             ContractType::Mu { def, args } => {
-                let ptr = Arc::as_ptr(def);
-                if active.contains(&ptr) {
+                let repeated = active
+                    .iter()
+                    .any(|(active_def, active_args)| Arc::ptr_eq(active_def, def) && active_args.as_slice() == args.as_slice());
+                if repeated {
                     return Err(self.error(
                         path,
                         self.type_text(ty),
@@ -289,7 +292,15 @@ impl TypeScheme {
                         format!("recursive type `{}` unfolds without consuming a value", def.name),
                     ));
                 }
-                active.push(ptr);
+                if active.len() >= MAX_TYPE_DEPTH {
+                    return Err(self.error(
+                        path,
+                        self.type_text(ty),
+                        value.type_name(),
+                        "recursive type unfolding exceeds the contract validation limit",
+                    ));
+                }
+                active.push((def.clone(), args.clone()));
                 let unfolded = unfold_mu(def, args);
                 let result = self.validate_at(&unfolded, value, path, depth, active);
                 active.pop();
@@ -406,8 +417,29 @@ impl TypeScheme {
                     ))
                 }
             }
-        } else if !c.handles.is_empty() && !matches!(value, Value::Record(_)) {
-            return Err(self.error(path, "a record of handlers", value.type_name(), "the value must be a record"));
+        } else if !c.handles.is_empty() {
+            match value {
+                Value::Record(actual) => {
+                    for (name, handler) in actual.iter() {
+                        if !handler.is_callable() {
+                            return Err(self.error(
+                                &record_field_path(path, name),
+                                "a handler function",
+                                handler.type_name(),
+                                format!("handler `{}` must be callable", name),
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(self.error(
+                        path,
+                        "a record of handlers",
+                        value.type_name(),
+                        "the value must be a record whose fields are handlers",
+                    ))
+                }
+            }
         }
         Ok(())
     }

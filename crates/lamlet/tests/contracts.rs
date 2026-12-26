@@ -311,3 +311,53 @@ fn data_and_equality_walkers_enforce_value_depth() {
     let data_error = doc.contract("useData").unwrap().validate(&deep).unwrap_err();
     assert!(data_error.message.unwrap().contains("nested deeper"));
 }
+
+#[test]
+fn finite_nested_recursive_type_instantiations_validate() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[Type {Id a} rollId unrollId a]\n\
+         $[# {f x} {+ 1 {unrollId {unrollId x}}}]
+",
+    );
+    let contract = doc.contract("f").unwrap();
+    assert!(contract.to_string().contains("Id(Id(Int))"));
+    contract.validate(&Value::Int(3)).unwrap();
+}
+
+#[test]
+fn handler_records_require_callable_fields() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[# {f v h} {match v h}]\n\
+         $[# {inc x} {+ x 1}]\n",
+    );
+    let contract = doc.contract("f").unwrap();
+    let variant = Value::variant("a", Value::Int(3));
+    let bad = Value::record(vec![("a".into(), Value::Int(4))]);
+    let error = contract.validate_args(&[variant.clone(), bad]).unwrap_err();
+    assert_eq!(error.path, "argument[1].a");
+    assert_eq!(error.expected, "a handler function");
+    assert_eq!(error.received, "Int");
+    assert!(error.message.unwrap().contains("callable"));
+
+    let handler = doc.binding("inc").unwrap().value;
+    let good = Value::record(vec![("a".into(), handler)]);
+    contract.validate_args(&[variant, good]).unwrap();
+}
+
+#[test]
+fn function_typed_positions_accept_any_callable() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[# {apply f} {f 1}]\n\
+         $[# {inc x} {+ x 1}]\n",
+    );
+    let contract = doc.contract("apply").unwrap();
+    let handler = doc.binding("inc").unwrap().value;
+    contract.validate(&handler).unwrap();
+    let error = contract.validate(&Value::Int(1)).unwrap_err();
+    assert_eq!(error.expected, "Fn([Int], a)");
+    assert_eq!(error.received, "Int");
+    assert!(error.message.unwrap().contains("callable"));
+}

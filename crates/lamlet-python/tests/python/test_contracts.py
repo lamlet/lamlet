@@ -68,3 +68,16 @@ $[Type Loop rollLoop unrollLoop {Id Loop}]
     with pytest.raises(ContractError) as raised:
         doc.contract("unrollLoop").validate(None)
     assert "unfolds without consuming a value" in str(raised.value)
+
+
+def test_finite_nested_recursive_instantiations_validate() -> None:
+    doc = compile(
+        """$[Import* std]
+$[Type {Id a} rollId unrollId a]
+$[# {f x} {+ 1 {unrollId {unrollId x}}}]
+""",
+        filename="nested.lam",
+    )
+    contract = doc.contract("f")
+    assert "Id(Id(Int))" in contract.signature
+    contract.validate(3)

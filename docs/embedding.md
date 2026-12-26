@@ -164,12 +164,14 @@ or ascribed as a closed record accepts exactly its fields. Variables with no sha
 value. Contracts are moved by value and are `Send + Sync`; they can be shared with worker threads.
 
 Validation is structural, not a reconstruction of a ground type. It checks every required field, alternative,
-and primitive constraint (`Num`, `Ord`, `Eq`, `Scalar`) against the supplied value. It does not prove that two
-occurrences of the same variable have identical complete concrete types: an empty list has no element type,
-a variant value does not expose all its alternatives, and `Data` erases type structure. Validation descends
-through supplied data at most 100 levels, the same value-nesting limit as `Data` conversion; unfolding a
-recursive type for that data does not consume additional levels. Use contracts as a preflight for host data,
-not as a replacement for checking a document or for a typed native call boundary.
+and primitive constraint (`Num`, `Ord`, `Eq`, `Scalar`) against the supplied value. A function-typed position
+accepts any callable value without checking its signature or arity, and a handler record must be a record whose
+fields are callable. It does not prove that two occurrences of the same variable have identical complete
+concrete types: an empty list has no element type, a variant value does not expose all its alternatives, and
+`Data` erases type structure. Validation descends through supplied data at most 100 levels, the same
+value-nesting limit as `Data` conversion; unfolding a recursive type for that data does not consume additional
+levels, and type-only unfolding has its own bound. Use contracts as a preflight for host data, not as a
+replacement for checking a document or for a typed native call boundary.
 
 Effects in a contract are the `Static`/`Runtime` capabilities resolved when the document was checked. Resolved
 effects inside recursive type bodies are retained, and repeated uses of a recursive definition share one
