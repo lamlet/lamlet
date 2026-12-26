@@ -14,7 +14,7 @@ use crate::types::*;
 use crate::value::{LabelFn, NativeFn, Value};
 use crate::vm::{Limits, Vm};
 use crate::{NativeRequirement, NativeSignature};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -128,6 +128,7 @@ struct Preloaded {
     dependency: (String, String, u64),
     init: Option<(String, Rc<Code>)>,
     requirements: Vec<NativeRequirement>,
+    opaque_types: BTreeSet<Rc<str>>,
 }
 
 type CheckResult<T> = DResult<T>;
@@ -199,7 +200,8 @@ impl Session {
             return None;
         }
         let requirements = std::mem::take(&mut s.native_requirements).into_values().collect();
-        s.preloaded.insert("std".into(), Preloaded { dependency, init, requirements });
+        let opaque_types = s.tcx.take_native_opaque_uses();
+        s.preloaded.insert("std".into(), Preloaded { dependency, init, requirements, opaque_types });
         Some(s)
     }
 
@@ -325,6 +327,7 @@ impl Session {
                 for requirement in pre.requirements {
                     self.add_native_requirement(requirement, span)?;
                 }
+                self.tcx.extend_native_opaque_uses(pre.opaque_types);
             }
             return Ok(p);
         }
@@ -784,17 +787,16 @@ impl<'s> Checker<'s> {
                     )
                 } else {
                     let shown = syntax::base_name(name).to_string();
-                    let mut seen = vec![shown.clone()];
+                    let mut seen: Vec<&str> = vec![name];
                     for (p, ps) in type_params {
-                        let pname = syntax::base_name(p).to_string();
-                        if seen.contains(&pname) {
+                        if seen.contains(&p.as_str()) {
                             return Err(derr(
                                 DiagKind::Name,
-                                format!("`{}` is named twice in the head of native `{}`", pname, shown),
+                                format!("`{}` is named twice in the head of native `{}`", syntax::base_name(p), shown),
                                 *ps,
                             ));
                         }
-                        seen.push(pname);
+                        seen.push(p);
                     }
                     let ids: Vec<u64> = type_params.iter().map(|_| self.s.fresh_def()).collect();
                     let mut scope = HashMap::new();

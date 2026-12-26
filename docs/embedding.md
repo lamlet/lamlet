@@ -327,9 +327,9 @@ engine
 A document can call `{describe 1}` or `{describe "x"}`, and `doc.contract("describe")` prints
 `describe : forall a. Fn([a], String)`.
 
-- Type parameters may not appear in the result. `identity : Fn([a], a)` and constant-result declarations such
-  as `Unit -> a` are rejected; `reverse` and `first` are not expressible yet. No type-parameter constraints or
-  constraint syntax are available in this version.
+- Type parameters may not appear in the result. `identity : Fn([a], a)` and `Fn([], a)` are rejected;
+  `reverse` and `first` are not expressible yet. No type-parameter constraints or constraint syntax are
+  available in this version.
 - A type parameter can instantiate only to a type the native boundary can carry: not a function type,
   recursive type, unregistered opaque type, or handler record (a record of functions), nor a type containing
   one. Opaque types reached through the signature or through an instantiation must be registered; linking
@@ -338,7 +338,9 @@ A document can call `{describe 1}` or `{describe "x"}`, and `doc.contract("descr
   (`NativeEntry`) remain monomorphic; registering one for an id declared polymorphic is rejected, and
   `NativeRegistry::declarations` does not generate polymorphic declarations.
 - At runtime, ground parameter positions and the ground result are checked. A parameter position that
-  mentions a type parameter is not reconstructed; the callback receives the value the program supplies.
+  mentions a type parameter is not reconstructed; the callback receives the value the program supplies. A
+  host that calls a generic binding directly must satisfy its generic argument positions itself; those calls
+  are not rechecked against the scheme.
 - Availability is unchanged: a `Runtime` polymorphic native is callable only at runtime, and its contract
   carries `!Runtime`.
 - The crate-level compiled program (`lamlet::Program`) records one requirement per native API id in its

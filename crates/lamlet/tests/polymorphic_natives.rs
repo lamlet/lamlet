@@ -86,6 +86,18 @@ $[# {two} {describeBoth "y" 2}]
 }
 
 #[test]
+fn macro_generated_type_parameters_do_not_collide_with_native_names() {
+    let engine = Engine::new();
+    let source = r#"$[Import* std]
+$[Macro !mk {{n} {^ {}
+  [Native {n a} {Fn {' a} String} "host.poly/m" Pure]
+  n}}]
+$[# f {!mk a}]
+"#;
+    engine.check(SourceFile::new("hygiene.lam", source)).unwrap();
+}
+
+#[test]
 fn native_requirements_record_declared_schemes() {
     let resolver = lamlet::MemoryResolver::new().into_rc();
     let natives = Rc::new(lamlet::NativeRegistry::empty());
@@ -410,6 +422,57 @@ $[Native {describe a} {std::Fn {' a Thing} std::String} "host.poly/describe" Pur
     let err = missing.instance(&doc).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Link);
     assert!(err.to_string().contains("host.poly/thing"), "{}", err);
+}
+
+#[test]
+fn preloaded_native_opaque_uses_are_deferred_until_std_is_imported() {
+    let custom_std = r#"$[NativeType Thing "host.poly/thing"]
+$[Native {describe a} {K::functionType {' a} K::stringType} "host.poly/describe" Pure]
+$[# {run t} {describe {: t Thing}}]
+"#;
+
+    let mut engine = Engine::new();
+    engine
+        .natives_mut()
+        .register_type("host.poly/thing", "1")
+        .unwrap();
+    engine
+        .natives_mut()
+        .implement("host.poly/describe", "1", vec![], |_, _| {
+            Ok(Value::str("ok"))
+        })
+        .unwrap();
+    let mut resolver = MemoryResolver::new();
+    resolver.add("std", custom_std, Exports::All);
+    engine.set_resolver(resolver);
+
+    let empty = engine
+        .check(SourceFile::new("empty.lam", "${K::add 1 2}"))
+        .unwrap();
+    assert!(empty.internal().program.native_requirements.is_empty());
+    assert!(empty.internal().program.native_opaque_types.is_empty());
+    let receiver = Engine::new();
+    receiver.instance(&empty).unwrap();
+
+    let imported = engine
+        .check(SourceFile::new("imported.lam", "$[Import* std]"))
+        .unwrap();
+    assert!(
+        imported
+            .internal()
+            .program
+            .native_opaque_types
+            .iter()
+            .any(|id| id.as_ref() == "host.poly/thing")
+    );
+    assert!(
+        imported
+            .internal()
+            .program
+            .native_requirements
+            .iter()
+            .any(|requirement| requirement.api_id == "host.poly/describe")
+    );
 }
 
 #[test]

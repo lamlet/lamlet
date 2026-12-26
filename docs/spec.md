@@ -544,7 +544,8 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
   parameters; a nested function type is still rejected, since callbacks are not supported in v1.
 - **Result-ground policy.** In a polymorphic declaration a type parameter may occur in the parameter types of
   `T` but not in its result type. The result is therefore ground: `Fn([a], String)` is allowed, while
-  `Fn([a], a)` (`identity`) and `Fn([], a)` (a constant result, such as `Unit -> a`) are rejected.
+  `Fn([a], a)` (`identity`) and `Fn([], a)` (a result type variable with no parameter to determine it) are
+  rejected.
   Declarations such as `reverse : Fn([List(a)], List(a))` and `first : Fn([List(a)], a)` are not expressible
   yet. Type parameters carry no constraints; no constraint syntax is provided.
 - **Instantiation.** A type parameter can be instantiated only to a type the native boundary can carry: not a
@@ -570,9 +571,10 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
   `describe : forall a. Fn([a], String) !Runtime`, and a `Static`/`Runtime` call outside its stage is rejected.
 - **Validation.** Arguments and results are checked against the declared descriptors at the boundary. Ground
   parameter positions and the ground result are checked at runtime. A parameter position that mentions a type
-  parameter is not reconstructed at runtime: its type is enforced by the checker at the call, and the
-  implementation receives the value the program supplies. Host contract validation has the same structural
-  limit for type-variable positions.
+  parameter is not reconstructed at runtime: its type is enforced by the checker at checked Lamlet calls, and
+  the implementation receives the value the program supplies. Host contract validation has the same structural
+  limit for type-variable positions, and a host that calls a generic binding directly must satisfy its scheme
+  itself.
 - **Capabilities.** Named capabilities ("secrets") are granted per runtime evaluation by the host context, and
   are checked by the VM on every call. Preparation grants no capabilities.
 - **Opaque types.** `[NativeType x "id"]` declares an opaque type; its values are host handles.

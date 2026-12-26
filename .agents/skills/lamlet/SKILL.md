@@ -162,7 +162,7 @@ Tree(a)                           a declared recursive type
 - **Native type parameters.** A native declaration head may bind type parameters:
   `[Native {describe a} {Fn {' a} String} "host.poly/describe" Pure]`. They are unconstrained, must be unique
   (and distinct from the binding name) and used in parameter positions, and may not appear in the result:
-  `identity : Fn([a], a)` and constant results are rejected, so `reverse` and `first` are not available yet.
+  `identity : Fn([a], a)` and `Fn([], a)` are rejected, so `reverse` and `first` are not available yet.
   A type parameter may instantiate only to a type the native boundary can carry: not a function type, recursive
   type, unregistered opaque type, or handler record (a record of functions), nor a type containing one. The
   declaration is the contract, printed with ASCII `forall`/`=>` (e.g. `describe : forall a. Fn([a], String)`);

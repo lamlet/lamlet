@@ -138,7 +138,9 @@ declarations such as `identity : Fn([a], a)`, `reverse`, and `first` are rejecte
 instantiate to a function type, a recursive type, an unregistered opaque type, a handler record (a record of
 functions), or a type containing one. At runtime, ground argument positions and the ground result are checked;
 a position that mentions a type parameter is not reconstructed, so the callback receives the converted value
-as the program supplies it. No type-parameter constraints are available in this version.
+as the program supplies it. Direct calls to generic bindings must satisfy their type-variable argument
+positions in host code; those positions are not rechecked. No type-parameter constraints are available in this
+version.
 
 `NativeContext` has:
 

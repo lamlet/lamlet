@@ -35,16 +35,20 @@ A declaration head may bind type parameters, for example
 The type parameters are unconstrained and local to the declaration:
 
 - They must be distinct from each other and from the binding name, and each must occur in the signature.
-- They may occur in parameter positions but not in the result. The result must be ground, so `identity`
-  (`Fn([a], a)`), constant-result declarations, `reverse`, and `first` are rejected.
+- They may occur in parameter positions but not in the result. The result must be ground, so
+  result-polymorphic declarations such as `identity` (`Fn([a], a)`) and `Fn([], a)` are rejected, as are
+  `reverse` and `first`. A declaration such as `describe : Fn([a], String)` is accepted even if its
+  implementation always returns the same string.
 - A type parameter can instantiate only to a type the native boundary can carry: not a function type,
   recursive type, handler record (a record of functions), or unregistered opaque type, nor a type containing
   one. Opaque types reached through the signature or through an instantiation still need registration: a
   scheme's `opaque_types` lists the explicit ids, `Program::native_opaque_types` lists the ids reached through
   instantiations, and linking checks both.
 - The boundary checks ground parameter positions and the ground result. A parameter position that mentions a
-  type parameter is not reconstructed at runtime; the checker enforces it at the call, and the implementation
-  receives the value.
+  type parameter is not reconstructed at runtime. The checker enforces it at checked Lamlet calls; a host that
+  calls a generic binding directly must satisfy the generic argument contract itself (for example, it must
+  pass a list, not an `Int`, for a `List a` parameter) because that runtime check is skipped. The
+  implementation receives the value the program supplies.
 - A polymorphic native is registered with an implementation only: `NativeRegistry::implement` or
   `register_implementation` in Rust, `add_native` in Python. A full `NativeEntry` is rejected for an id
   declared polymorphic, and `NativeRegistry::declarations` writes only monomorphic declarations.

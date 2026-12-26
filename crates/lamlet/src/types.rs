@@ -506,6 +506,14 @@ impl TypeCtx {
         self.native_opaque_uses.iter().cloned().collect()
     }
 
+    pub(crate) fn take_native_opaque_uses(&mut self) -> BTreeSet<Rc<str>> {
+        std::mem::take(&mut self.native_opaque_uses)
+    }
+
+    pub(crate) fn extend_native_opaque_uses(&mut self, uses: impl IntoIterator<Item = Rc<str>>) {
+        self.native_opaque_uses.extend(uses);
+    }
+
     pub fn fresh(&mut self, level: u32) -> Ty {
         self.fresh_with(level, Cons::default())
     }

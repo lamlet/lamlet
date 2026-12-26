@@ -153,8 +153,9 @@ let v = inst.call(&f, vec![Value::Int(21)], ctx, Limits::default())?;           
   positions; the result must be ground (`identity`, `reverse`, and `first` are rejected), and the parameters
   cannot instantiate to function types, recursive types, unregistered opaque types, or handler records (nor
   types containing them). At runtime, ground parameter positions and the ground result are checked; a
-  type-variable position is not reconstructed. Native bindings have host contracts like other top-level
-  bindings; a polymorphic one prints e.g. `describe : forall a. Fn([a], String)`.
+  type-variable position is not reconstructed, so direct host calls to generic bindings must satisfy those
+  positions themselves. Native bindings have host contracts like other top-level bindings; a polymorphic one
+  prints e.g. `describe : forall a. Fn([a], String)`.
   Linking requires an implementation for every declared native API; it also requires every explicit opaque type
   id in the declared signature, and every opaque type id in `Program::native_opaque_types` (reached through
   type-variable instantiations during checking), to be registered with `register_type`. `set_implementation`

@@ -38,7 +38,8 @@ These rules apply to every host:
   parameter positions, so the result is ground, and they may instantiate only to types the native boundary can
   carry. For a polymorphic declaration a host registers only an implementation by API id; full metadata entries
   remain monomorphic. The boundary checks ground parameter positions and the ground result, not a position that
-  mentions a type parameter. See [spec.md](spec.md) §9.
+  mentions a type parameter. A host that calls a generic binding directly must satisfy its type-variable
+  argument positions itself. See [spec.md](spec.md) §9.
 
 ## 3. Inferred host contracts
 

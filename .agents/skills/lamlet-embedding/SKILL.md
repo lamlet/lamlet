@@ -125,9 +125,10 @@ native boundary can carry: not a function type, recursive type, unregistered opa
 a type containing one; opaque types reached through an instantiation also need `register_type`. The program
 records those ids in `Program::native_opaque_types`, and linking requires them, as well as the explicit opaque
 ids in native signatures, to be registered. At runtime only ground parameter positions and the ground result are
-checked; a position that mentions a type parameter is not reconstructed. Full metadata entries (`NativeEntry`)
-remain monomorphic, and a full entry for an id declared polymorphic is rejected; `declarations()` writes only
-monomorphic declarations. Native bindings have host contracts too; a polymorphic one prints e.g.
+checked; a position that mentions a type parameter is not reconstructed, so direct host calls to generic
+bindings must supply conforming values themselves. Full metadata entries (`NativeEntry`) remain monomorphic, and
+a full entry for an id declared polymorphic is rejected; `declarations()` writes only monomorphic declarations.
+Native bindings have host contracts too; a polymorphic one prints e.g.
 `describe : forall a. Fn([a], String)`. No constraint syntax for type parameters exists yet.
 
 ### Host objects
