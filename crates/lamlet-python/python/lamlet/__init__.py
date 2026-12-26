@@ -3,6 +3,8 @@
 from . import _native
 from ._native import (
     CheckError,
+    Contract,
+    ContractError,
     Diagnostic,
     Document,
     Engine,
@@ -26,6 +28,8 @@ __version__ = _native.__version__
 
 __all__ = [
     "CheckError",
+    "Contract",
+    "ContractError",
     "Diagnostic",
     "Document",
     "Engine",

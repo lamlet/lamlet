@@ -1,6 +1,6 @@
 //! Python exceptions raised by Lamlet's embedding boundary.
 
-use lamlet::embed::{self, ErrorKind, Location};
+use lamlet::embed::{self, ErrorKind, Location, ValidationError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -30,6 +30,12 @@ create_exception!(
     ValueMismatchError,
     LamletError,
     "A value did not match Lamlet's expectation."
+);
+create_exception!(
+    lamlet,
+    ContractError,
+    ValueMismatchError,
+    "A value did not satisfy an inferred host contract."
 );
 create_exception!(
     lamlet,
@@ -154,6 +160,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("LinkError", py.get_type::<LinkError>())?;
     module.add("EvalError", py.get_type::<EvalError>())?;
     module.add("ValueMismatchError", py.get_type::<ValueMismatchError>())?;
+    module.add("ContractError", py.get_type::<ContractError>())?;
     module.add("RegistryError", py.get_type::<RegistryError>())?;
     module.add("InternalError", py.get_type::<InternalError>())?;
     module.add("ThreadError", py.get_type::<ThreadError>())?;
@@ -224,6 +231,49 @@ pub(crate) fn thread_error(py: Python<'_>, message: impl Into<String>) -> PyErr 
     let value = exception.value(py);
     let _ = value.setattr("diagnostics", PyList::empty(py));
     let _ = value.setattr("kind", "thread");
+    exception
+}
+
+/// A structural contract-validation failure. It uses the value-mismatch category and also carries the
+/// failing path and expected/received descriptions as attributes.
+pub(crate) fn contract_validation_error(py: Python<'_>, error: ValidationError) -> PyErr {
+    let message = format!("contract validation failed: {error}");
+    let exception = ContractError::new_err(message.clone());
+    let value = exception.value(py);
+    let diagnostics = PyList::empty(py);
+    if let Ok(diagnostic) = Py::new(
+        py,
+        Diagnostic {
+            message: message.clone(),
+            kind: "value".into(),
+            location: error.required_by.clone(),
+        },
+    ) {
+        let _ = diagnostics.append(diagnostic);
+    }
+    let _ = value.setattr("diagnostics", diagnostics);
+    let _ = value.setattr("kind", "value");
+    let _ = value.setattr("path", error.path);
+    let _ = value.setattr("expected", error.expected);
+    let _ = value.setattr("received", error.received);
+    match error.message {
+        Some(message) => {
+            let _ = value.setattr("message", message);
+        }
+        None => {
+            let _ = value.setattr("message", py.None());
+        }
+    }
+    match error.required_by {
+        Some(location) => {
+            if let Ok(location) = Py::new(py, SourceLocation::from(location)) {
+                let _ = value.setattr("required_by", location);
+            }
+        }
+        None => {
+            let _ = value.setattr("required_by", py.None());
+        }
+    }
     exception
 }
 

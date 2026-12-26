@@ -15,6 +15,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     error::register(module)?;
     module.add_class::<api::PyEngine>()?;
     module.add_class::<api::PyDocument>()?;
+    module.add_class::<api::PyContract>()?;
     module.add_class::<api::PyInstance>()?;
     module.add_class::<limits::PyLimits>()?;
     module.add_class::<native::PyNativeContext>()?;

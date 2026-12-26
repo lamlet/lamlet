@@ -104,6 +104,8 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 
 - `doc.binding("name")` returns a static top-level binding: its value, type, and doc comment.
   `doc.bindings()` lists them all.
+- `doc.contract("name")` returns the inferred contract of one of the document's own top-level value bindings;
+  `doc.contracts()` lists them all. Contracts are described below.
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
 - `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives, and the native
@@ -113,6 +115,67 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
   that registry provides the same implementation version and capabilities for every native the document uses.
   A document checked without an implementation must be rechecked. An interface check retains the engine's full
   snapshot even though checking itself uses metadata-only natives.
+
+### Inferred host contracts
+
+A contract is a self-contained description of the data a binding accepts. It is inferred from the same
+`has` constraints as the function type, but it is not a ground `TypeDesc`: it keeps variables, constraints,
+resolved capability effects, and, when known, the source locations of field requirements, and can be inspected without the
+checker or an instance.
+
+```rust
+let doc = engine.check(SourceFile::new(
+    "template.lam",
+    "$[Import* std]\n$[# {render data} {++ {.prefix data} {.name data}}]\n",
+))?;
+let contract = doc.contract("render")?;
+println!("{contract}");
+// render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)
+```
+
+The host can validate values before a call:
+
+```rust
+let data = record().field("prefix", "WBE").field("name", "Box").build()?;
+contract.validate(&data)?;
+contract.validate_args(&[data])?;                 // explicit call-argument form
+```
+
+- `validate(value)` checks one argument of a one-argument function, or a value of a non-function binding.
+- `validate_args(&[value, ...])` checks function arguments and their count.
+- `validate_value(value)` checks a value against the binding's full type.
+- `contract.scheme()` returns the inspectable `TypeScheme`: variables, constraints, and type terms. To build
+  tooling on contracts, use these values rather than parsing the printed signature.
+- Validation returns a `ValidationError` with `.path`, `.expected`, `.received`, `.message`, and, when the
+  requirement is attached to an inferred variable, `.required_by`. `Display` formats them like a diagnostic.
+  A variable that the checker resolves to a closed record, or an explicitly ascribed function type, does not
+  carry separate field provenance; `required_by` is then `None`.
+  A nested failure looks like:
+
+  ```text
+  value.classes[3].members[2].name
+    Expected String
+    Received Int
+    Required by template.lam:42:17
+  ```
+
+A variable with field constraints is an open record and accepts additional fields. A record that was inferred
+or ascribed as a closed record accepts exactly its fields. Variables with no shape constraints accept any
+value. Contracts are moved by value and are `Send + Sync`; they can be shared with worker threads.
+
+Validation is structural, not a reconstruction of a ground type. It checks every required field, alternative,
+and primitive constraint (`Num`, `Ord`, `Eq`, `Scalar`) against the supplied value. It does not prove that two
+occurrences of the same variable have identical complete concrete types: an empty list has no element type,
+a variant value does not expose all its alternatives, and `Data` erases type structure. Validation descends
+through supplied data at most 100 levels, the same value-nesting limit as `Data` conversion; unfolding a
+recursive type for that data does not consume additional levels. Use contracts as a preflight for host data,
+not as a replacement for checking a document or for a typed native call boundary.
+
+Effects in a contract are the `Static`/`Runtime` capabilities resolved when the document was checked. The
+contract does not preserve an effect variable for a higher-order function parameter, so a capability that
+depends on a supplied function is not shown. Derived equality of the exposed types is syntactic: it includes
+variable indices, recursive-type names, provenance, and (for `HostContract`) the binding name and documentation.
+Use a semantic comparison, not `==`, if you are implementing template compatibility checking.
 
 ## 3. Instances
 
@@ -319,7 +382,8 @@ still prints the panic message to stderr.)
 
 `Engine`, `Document`, and `Instance` stay on the thread that created them. To prepare documents in parallel,
 give each worker thread its own engine, built by one shared function. Send results back as plain values:
-rendered `String`s, `Data`, or your own types. `host_threads.rs` shows this.
+rendered `String`s, `Data`, or your own types. `host_threads.rs` shows this. A `HostContract` is independent of
+the document and is `Send + Sync`, so contracts can be moved or shared separately from the document.
 
 Sharing one checked document between threads is not yet available (section 10).
 

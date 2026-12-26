@@ -4,6 +4,7 @@
 //! are sorted by label. `Ty` adds inference variables, constrained variables, and capability (effect)
 //! variables on function types. See `docs/spec.md` §4.
 
+use crate::source::Span;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -419,6 +420,9 @@ struct VarSlot {
     bound: Option<Ty>,
     level: u32,
     cons: Cons,
+    /// Where the field requirements of this variable came from. Kept separately from `cons` so that the
+    /// inference rules do not have to carry source spans in every `Cons` operation.
+    field_origins: HashMap<Rc<str>, Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -462,7 +466,7 @@ impl TypeCtx {
         self.fresh_with(level, Cons::default())
     }
     pub fn fresh_with(&mut self, level: u32, cons: Cons) -> Ty {
-        self.vars.push(VarSlot { bound: None, level, cons });
+        self.vars.push(VarSlot { bound: None, level, cons, field_origins: HashMap::new() });
         Ty::Var((self.vars.len() - 1) as u32)
     }
     pub fn fresh_eff(&mut self, level: u32, atoms: u8) -> u32 {
@@ -691,6 +695,7 @@ impl TypeCtx {
                 };
                 if let Ty::Var(f) = fresh {
                     self.vars[f as usize].cons = new_cons;
+                    self.vars[f as usize].field_origins = self.vars[v as usize].field_origins.clone();
                 }
                 fresh
             }
@@ -730,8 +735,12 @@ impl TypeCtx {
                     return Err(format!("recursive type: a type variable occurs in `{}`", self.show(&b)));
                 }
                 let cx = std::mem::take(&mut self.vars[x as usize].cons);
+                let origins = std::mem::take(&mut self.vars[x as usize].field_origins);
                 self.vars[x as usize].bound = Some(Ty::Var(y));
                 self.vars[y as usize].level = level;
+                for (label, span) in origins {
+                    self.vars[y as usize].field_origins.entry(label).or_insert(span);
+                }
                 self.add_cons(y, cx)
             }
             (Ty::Var(x), _) => self.bind(*x, &b),
@@ -1064,6 +1073,51 @@ impl TypeCtx {
             },
             other => Err(format!("`{}` does not support equality", self.show(&other))),
         }
+    }
+
+    /// Attach a source location to the field requirements of every unresolved variable in `ty`. Requirements
+    /// that already have an origin keep it. Label getters call this at their use site; the origins then travel
+    /// with the constraints through unification, generalization, and instantiation.
+    pub fn annotate_field_origins(&mut self, ty: &Ty, span: Span) {
+        let mut work = vec![ty.clone()];
+        let mut seen = HashSet::new();
+        while let Some(t) = work.pop() {
+            match self.resolve(&t) {
+                Ty::Var(v) => {
+                    if !seen.insert(v) {
+                        continue;
+                    }
+                    let labels: Vec<Rc<str>> = self.vars[v as usize].cons.fields.iter().map(|(n, _)| n.clone()).collect();
+                    for label in labels {
+                        self.vars[v as usize].field_origins.entry(label).or_insert(span);
+                    }
+                    let cons = self.vars[v as usize].cons.clone();
+                    for (_, f) in &cons.fields {
+                        work.push(f.clone());
+                    }
+                    for (_, a) in &cons.alts {
+                        work.push(a.clone());
+                    }
+                    for c in cons.cases.iter().chain(&cons.handles) {
+                        work.push(c.other.clone());
+                        work.push(c.ret.clone());
+                    }
+                }
+                Ty::Prim(_) | Ty::Opaque(_) => {}
+                Ty::List(e) => work.push((*e).clone()),
+                Ty::Fn(f) => {
+                    work.extend(f.params.iter().cloned());
+                    work.push(f.ret.clone());
+                }
+                Ty::Record(fs) | Ty::Variant(fs) => work.extend(fs.iter().map(|(_, t)| t.clone())),
+                Ty::Mu(_, args, _) => work.extend(args.iter().cloned()),
+            }
+        }
+    }
+
+    /// The first known source origin of a field requirement on a variable.
+    pub(crate) fn field_origin(&self, var: u32, label: &str) -> Option<Span> {
+        self.vars.get(var as usize)?.field_origins.get(label).copied()
     }
 
     /// Resolve the remaining ambiguity of a top-level type: numeric variables become Int, and a variable known

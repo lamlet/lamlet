@@ -46,6 +46,50 @@ assert instance.call("emit", "SIZE", 255) == "const SIZE = 256;"
 `filename` is used in diagnostics; it defaults to `<python>`. `lamlet.render(source, *, filename=None,
 compile_inputs=None)` checks and renders in one call.
 
+## Contracts
+
+`Document.contract(name)` returns the inferred host contract for one of the document's own top-level
+bindings, and `Document.contracts()` returns all of them in name order. A contract is a self-contained,
+read-only object; it needs no instance and can validate host data.
+
+```python
+SOURCE = """$[Import* std]
+$[# {render data} {++ {.prefix data} {.name data}}]
+"""
+doc = lamlet.compile(SOURCE, filename="template.lam")
+contract = doc.contract("render")
+print(contract)
+# render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)
+contract.validate({"prefix": "WBE", "name": "Box", "extra": True})  # extra fields are accepted
+
+try:
+    contract.validate({"prefix": "WBE", "name": 3})
+except lamlet.ContractError as error:
+    print(error.path)         # value.name
+    print(error.expected)     # String
+    print(error.received)     # Int
+    print(error.required_by)  # template.lam:2:39 when known
+```
+
+`Contract` has:
+
+| Member | Meaning |
+|---|---|
+| `name` | The binding's name |
+| `doc` | The binding's doc string, when it has one |
+| `signature` | The inferred type and constraints, without the binding name |
+| `str(contract)` | The full signature, `name : ...` |
+| `validate(*args)` | For a function, validate the call arguments. For a non-function, validate one value. |
+
+Contract validation checks required record fields, variant alternatives, and `Num`, `Ord`, `Eq`, and `Scalar`
+constraints. A variable kept open accepts extra fields; an inferred closed record requires its exact field
+set. The error is a `ContractError` (a `ValueMismatchError`, and therefore a `LamletError`) with `.path`, `.expected`, `.received`, `.message`, and
+`.required_by` (a `SourceLocation` when the requirement has one; requirements in a closed record or an
+explicitly ascribed type have no separate origin). Validation is structural: it does not reconstruct full
+ground types, and it does not replace checking a document or the typed boundary of a native. It descends host
+data at most 100 levels, matching the value-nesting limit of Python-to-Lamlet conversion.
+See [embedding.md](embedding.md) for the matching Rust API.
+
 ## Natives
 
 A native's contract is a Lamlet declaration; Python supplies only the implementation for its API id:

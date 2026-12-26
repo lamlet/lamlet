@@ -1021,10 +1021,11 @@ impl<'s> Checker<'s> {
     }
 
     /// A label function (or literal constructor) as a constant with its generic type.
-    fn label_fn(&mut self, f: LabelFn) -> CheckResult<(Ty, Core)> {
+    fn label_fn(&mut self, f: LabelFn, span: Span) -> CheckResult<(Ty, Core)> {
         let g = builtins::label_scheme(&mut self.s.tcx, &f);
         let level = self.level;
         let t = self.s.tcx.instantiate(&Scheme { ty: g, level: 0 }, level);
+        self.s.tcx.annotate_field_origins(&t, span);
         Ok((t, Core::Const(Value::Label(Rc::new(f)))))
     }
 
@@ -1076,24 +1077,24 @@ impl<'s> Checker<'s> {
                 self.call(tf, cf, args, *span)
             }
             Expr::Lambda(self_name, params, body, span) => self.lambda(self_name.as_ref(), params, body, *span),
-            Expr::Label(kind, label, _) => {
+            Expr::Label(kind, label, span) => {
                 let l: Rc<str> = Rc::from(label.as_str());
                 let f = match kind {
                     syntax::LabelKind::Get => LabelFn::Get(l),
                     syntax::LabelKind::Set => LabelFn::Set(l),
                     syntax::LabelKind::Tag => LabelFn::Tag(l),
                 };
-                self.label_fn(f)
+                self.label_fn(f, *span)
             }
             Expr::List(items, span) => {
                 let ctor = LabelFn::List(items.len());
-                let (tf, cf) = self.label_fn(ctor)?;
+                let (tf, cf) = self.label_fn(ctor, *span)?;
                 let (t, c) = self.call(tf, cf, items, *span)?;
                 Ok((t, self.fold_literal(c, *span)?))
             }
             Expr::Record(fields, span) => {
                 let ctor = LabelFn::Record(fields.iter().map(|f| Rc::from(f.0.as_str())).collect());
-                let (tf, cf) = self.label_fn(ctor)?;
+                let (tf, cf) = self.label_fn(ctor, *span)?;
                 let args: Vec<Expr> = fields.iter().map(|f| f.2.clone()).collect();
                 let (t, c) = self.call(tf, cf, &args, *span)?;
                 Ok((t, self.fold_literal(c, *span)?))

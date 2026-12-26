@@ -591,7 +591,7 @@ fn encode_compile_type(ty: &TypeDesc, hash: &mut InputHash) {
 }
 
 /// Whether a value holds no function or native value anywhere (what a `Data` value may be).
-fn is_plain_data(v: &Value) -> bool {
+pub(crate) fn is_plain_data(v: &Value) -> bool {
     let mut work = vec![v.clone()];
     while let Some(x) = work.pop() {
         match &x {

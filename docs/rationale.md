@@ -380,6 +380,30 @@ in `!case` without keywords: a two-part clause written by mistake would become a
 in its other clauses is still an error when the variant is known, but in a polymorphic function it widens the
 accepted variants instead.
 
+## D19. Host contracts are not `TypeDesc`s
+
+**Decision.** A checked document derives a self-contained `TypeScheme` contract for its own top-level bindings.
+The contract keeps explicit variables, constraints, resolved capability effects, and the source origins of field requirements. A
+host can inspect it and validate candidate data; validation returns a path, expected and received descriptions,
+and an optional source location. `TypeDesc` is unchanged and remains the ground type representation.
+
+**Why.** `TypeDesc` is deliberately finite and ground: equality, hashing, serialization, native conformance, and
+computed `Type` values rely on that. Inference variables, constraint sets, and source locations cannot be added
+without changing those operations and exposing checker state. A contract is also different from a type: it
+answers "what does this binding need from this host value" for external data, including open records, rather
+than describing a value inside the language. Keeping a separate scheme lets both representations keep their
+invariant. Field-requirement origins travel with inference variables so a failed validation can say where the
+access came from; reconstructing that by scanning source afterwards would miss requirements propagated through
+generic functions and packages.
+
+**Limits.** Validation is structural. It checks required fields, alternatives, and primitive constraints, but it
+does not reconstruct complete ground types from erased values or prove that every occurrence of a variable has
+the same concrete type. That would need runtime type evidence, a separate and much larger change. Contract
+validation is therefore a host preflight, not a replacement for checking a document or for the typed native
+boundary. Effects are snapshotted when a contract is extracted, not effect-polymorphic, and field provenance is
+kept for requirements that remain on inferred variables rather than for closed record types or explicit
+ascription positions.
+
 ## Known limitations
 
 - No mutual recursion (of functions or of recursive types), non-regular recursive types, polymorphic computed
