@@ -32,6 +32,10 @@ often give the fix.
 | `[# b {+ 1 2}] [% b]` | ``stage error: a static expression cannot use the runtime binding `b` `` | Stage the definition: `[# b [% {+ 1 2}]]` |
 | `[# T {List Int}] {: xs T}` | ``stage error: a static expression cannot use the runtime binding `T` `` | `[# T [% {List Int}]]`, or write the type in place: `{: xs {List Int}}` |
 | A Runtime native inside `[% ...]` | `stage error: ... requires Runtime capabilities ...` | Call it at runtime, or use a Pure or Static native |
+| `[Native {unused a} {Fn {' Int} String} "id" Pure]` | ``type error: type parameter `a` of native `unused` is not used in its signature`` | Use the parameter in an argument type, or remove it |
+| `[Native {identity a} {Fn {' a} a} "id" Pure]` | ``native error: a native result type may not contain the type parameter `a` (result-polymorphic native declarations are not supported)`` | Keep the result ground (`Fn([a], String)`); `identity`, `reverse`, and `first` are not available |
+| `{describe {^ {x} x}}` where `describe : forall a. Fn([a], String)` | ``type error: argument 1: function-typed native arguments/results (callbacks) are not supported in v1`` | A type parameter cannot instantiate to a function; pass a value the native boundary can carry |
+| A type-parameter declaration for an id that has a full `NativeEntry` | ``native error: native `id` is registered with a monomorphic contract and cannot be declared polymorphic; register only an implementation for it`` | Register only an implementation (`NativeRegistry::implement` in Rust, `add_native` in Python); full metadata stays monomorphic |
 | `[f "Hi $name"]` (Lamlet before 0.3) | ``syntax error: unknown bracket form `[f ...]` `` | `f"{Hi $name}"` |
 | `[latex "x^2"]` (Lamlet before 0.3) | ``syntax error: unknown bracket form `[latex ...]` `` | `{latex "x^2"}`, or `{latex f"{x^$n}"}` |
 | `"\frac{1}{2}"` | ``syntax error: unknown escape `\f` (for LaTeX, write a template f"{...}", where backslashes are literal)`` | `f"{\frac{1}{2}}"` |

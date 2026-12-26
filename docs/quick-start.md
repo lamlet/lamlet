@@ -313,7 +313,10 @@ ${: p Person}                     ;; checks p against the computed record type
 ```
 
 Other type builders are `List`, `Fn`, `Variant`, `Option`, `Pair`, and the constructors of `[Type ...]`
-declarations (§4). Types are ground: you cannot write `{List a}` with a type variable.
+declarations (§4). Types are ground: you cannot write `{List a}` with a type variable in ordinary code. Besides
+the parameters in a `[Type ...]` head, type variables are written only in the head of a polymorphic native
+declaration, such as `[Native {describe a} {Fn {' a} String} "host.poly/describe" Pure]`, which is a
+host-interface feature ([spec.md](spec.md) §9).
 
 ## 8. Strings and templates
 

@@ -88,7 +88,8 @@ natives.function("garden.calendar/today", |ctx, ()| ctx.input_as::<i64>("day")).
 
 ### Declarations: how documents see natives
 
-A document must declare what it calls. Let the registry write the declarations and serve them as a package:
+A document must declare what it calls. For natives registered with full metadata, let the registry write the
+declarations and serve them as a package:
 
 ```rust
 let mut packages = MemoryResolver::new();
@@ -103,6 +104,31 @@ metadata for the id, the two must match exactly; otherwise a backend can registe
 when the instance is made. `CompileInputs` + `engine.check_with` supply plain-data preparation inputs to
 `Static`/`Pure` natives; they are separate from instance inputs and are part of the fingerprint. Preparation
 grants no capabilities. An opaque type used by a native must still be registered with `register_type`.
+
+For a polymorphic native, write the declaration in source by hand and register only an implementation:
+
+```text
+$[Import* std]
+$[Native {describe a} {std::Fn {' a} std::String} "host.poly/describe" Pure]
+```
+
+```rust
+engine
+    .natives_mut()
+    .implement("host.poly/describe", "1", vec![], |_, _| Ok(Value::str("ok")))
+    .expect("register native implementation");
+```
+
+The head's type parameters are unconstrained and must be unique and used in parameter positions; the result must
+be ground (`identity`, `reverse`, and `first` are rejected). A type parameter can instantiate only to a type the
+native boundary can carry: not a function type, recursive type, unregistered opaque type, or handler record, nor
+a type containing one; opaque types reached through an instantiation also need `register_type`. The program
+records those ids in `Program::native_opaque_types`, and linking requires them, as well as the explicit opaque
+ids in native signatures, to be registered. At runtime only ground parameter positions and the ground result are
+checked; a position that mentions a type parameter is not reconstructed. Full metadata entries (`NativeEntry`)
+remain monomorphic, and a full entry for an id declared polymorphic is rejected; `declarations()` writes only
+monomorphic declarations. Native bindings have host contracts too; a polymorphic one prints e.g.
+`describe : forall a. Fn([a], String)`. No constraint syntax for type parameters exists yet.
 
 ### Host objects
 

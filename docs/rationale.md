@@ -118,8 +118,9 @@ can only ever be static Types, so they are stage boundaries by their position, a
 may use only static bindings, exactly as inside `[% ...]`.
 
 **Supported fragment.** Computed types are ground, first-order descriptors: no type variables (`{List a}` cannot
-be written). A descriptor may name a declared recursive type (D15), but it is never cyclic. This keeps the
-checker free of dependent typing.
+be written). The placeholders bound by a `[Type ...]` body or a `[Native ...]` head (D20) exist only while that
+declaration's type operand is evaluated and are not general Type values. A descriptor may name a declared
+recursive type (D15), but it is never cyclic. This keeps the checker free of dependent typing.
 
 **Alternative considered.** *A separate type-expression sublanguage.* It would duplicate the expression language,
 and lose computed types built by ordinary functions, which is the feature worth having.
@@ -408,11 +409,47 @@ are snapshotted when a contract is extracted, not effect-polymorphic, and field 
 requirements that remain on inferred variables rather than for closed record types or explicit ascription
 positions.
 
+## D20. Native declarations may be polymorphic, with ground results
+
+**Decision.** A native declaration may bind unconstrained type parameters in its head:
+`[Native {describe a} {Fn {' a} String} "host.poly/describe" Pure]`. A bare binding name keeps a monomorphic
+declaration. Type parameters are local to the declaration, must be unique and used in its signature, and may
+occur only in parameter positions; the result must be ground. A native binding's host contract is emitted like
+any other top-level binding, printing variables with ASCII `forall` and `=>`. A backend registers only an
+implementation by API id for a polymorphic declaration; full metadata entries remain monomorphic.
+
+**Why.** Hosts need generic operations, such as a description of any value the boundary can carry, without one
+hand-written declaration per host type. The declaration head is the smallest syntax that provides them without
+making `Type` values polymorphic. It matches `[Type {T a} ...]` (§4.4), keeps `TypeDesc` and native conformance
+ground, and needs neither a quantifier in the type expression nor a change to computed types. The result must be
+ground because the VM checks the value a host returns against a ground descriptor; reconstructing a type
+parameter at run time would require runtime type evidence the language does not carry. Parameter positions do
+not need that evidence: the caller's types are known to the checker, so only ground positions are rechecked at
+the boundary, and type-variable positions stay a compile-time obligation. Instantiation is limited to types
+the host boundary can carry, matching the existing v1 native limits. Opaque type ids reached through
+instantiations are recorded in the compiled program so a receiving host must register them at link time, just
+as it must register opaque types named explicitly in native signatures.
+
+**Alternatives considered.** *A `Forall` type former in the signature expression.* It would make computed Type
+values include variables and quantifiers, changing `TypeDesc`, equality, hashing, and every type-consuming
+operation for a capability only native declarations need. *Full result polymorphism.* It would allow `identity`,
+`reverse`, and `first`, but the boundary would have to reconstruct or validate a value's type at run time, which
+is a separate and much larger change. *Constraints on type parameters* (for example `Eq` or `Scalar`) would
+enable more operations, but need their own design for how a host implementation proves the constraint; they are
+deferred.
+
+**Limits.** Type parameters are unconstrained and appear only in parameter positions, so result-polymorphic
+declarations are rejected. A type parameter cannot instantiate to a function type, a recursive type, a handler
+record, or an unregistered opaque type. Runtime checks cover ground parameter positions and the ground result,
+not type-variable positions; host contract validation has the same structural limit (D19).
+
 ## Known limitations
 
 - No mutual recursion (of functions or of recursive types), non-regular recursive types, polymorphic computed
   types, abstract types, or type classes.
 - No higher-rank polymorphism: a lambda parameter used at two types must be let-bound instead.
+- Native type parameters are unconstrained and may occur only in parameter positions; result-polymorphic
+  declarations (`identity`, `reverse`, `first`) are rejected.
 - Checking stops at the first diagnostic.
 - No portable compiled artifacts: programs are in-memory only.
 - Some `match` type errors report a structural record mismatch rather than naming the missing handler.

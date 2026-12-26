@@ -73,7 +73,7 @@ A bracket form's head is a keyword from a closed set. It is never a binding and 
 |---|---|---|---|---|---|---|
 | `[# x e]`, `[# {f x...} decl* e]` | declaration | definition context | no | `x`, `f` | — | `e`, at the context's stage |
 | `[Import p]`, `[Import* p]`, `[ImportAs p a]` | declaration | definition context | no | namespace (and exports) | compile | no |
-| `[Native x T "id" Pure\|Static\|Runtime]` | declaration | definition context | no | `x` | compile | `T`, as if written `[% T]` |
+| `[Native x T "id" Pure\|Static\|Runtime]`, `[Native {x a1...} T "id" Pure\|Static\|Runtime]` | declaration | definition context | no | `x`; the head's type parameters while `T` is evaluated | compile | `T`, as if written `[% T]` |
 | `[NativeType x "id"]` | declaration | definition context | no | `x : Type` | compile | no |
 | `[Type {T a...} roll unroll e]`, `[Type T roll unroll e]` | declaration | definition context | no | `T`, `roll`, `unroll` | compile | `e`, as if written `[% e]` (§4.4) |
 | `[Macro !m [kw...]? {pattern template}...]` | declaration | definition context | no | `!m` | compile | no (syntax) |
@@ -322,7 +322,9 @@ Every function type carries a capability variable:
 `Type` is an ordinary, first-order data type of ground descriptors: no variables and no quantifiers. A Type value
 may name a declared recursive type (§4.4), but it is never cyclic. Type values can be built at any stage with
 ordinary pure functions: `K::listType`, `K::functionType`, `K::recordType`, and `K::variantType`, and with the
-constructors that `[Type ...]` declarations bind.
+constructors that `[Type ...]` declarations bind. Two compiler constructs bind placeholder Type values while
+they evaluate one type operand: the parameters in a `[Type ...]` body (§4.4) and the type parameters in a
+`[Native ...]` head (§9). A placeholder belongs only to that declaration and cannot escape as a Type value.
 
 The supported fragment of computed types:
 
@@ -337,7 +339,9 @@ The supported fragment of computed types:
 Hence:
 
 - There are no runtime-dependent types and no dependent function types.
-- Types cannot be polymorphic: `{List a}` cannot be written, because a Type value contains no variables.
+- Types cannot be polymorphic: `{List a}` cannot be written in ordinary code, because a Type value contains no
+  variables. The placeholders of a `[Type ...]` body or a `[Native ...]` head do not make Type values
+  polymorphic.
 - A Type computation that does not terminate is a static `limit` error.
 
 Equality of Type values is structural equality of normalized descriptors: record fields and variant
@@ -380,7 +384,7 @@ it is written `[Type T roll unroll e]`.
   `Ord`, `Scalar`, `has .l`, `has #l`, and `cases` never hold of a recursive type.
 - **Display.** A recursive type is shown as `T(τ1, ..., τn)`, or `T` with no parameters.
 - **Limits.** Mutually recursive groups are not supported; a native signature cannot contain a recursive type in
-  v1.
+  v1, and a native type parameter cannot be instantiated to one (§9).
 
 ## 5. Stages
 
@@ -530,16 +534,45 @@ A body is its byte length as a u64 LE, followed by the UTF-8 bytes. Functions an
 
 ## 9. Natives and host capabilities
 
-- **Declaration.** `[Native x T "api-id" A]` declares a callable whose concrete type `T` (static, fixed arity,
-  no function arguments and no recursive types in v1) and availability `A`. A host implementation for the API
-  id must conform to the declaration; when the host also registers metadata for the id, it must match the
-  declaration exactly.
-- **Contracts.** The declaration is the contract. A backend may supply only an implementation by API id, with
-  its own version and capabilities. One API id has one contract in a program; two declarations that disagree
-  on parameters, result, or availability are an error. Linking requires an implementation for every declared
-  native API; interface-only checking does not.
-- **Effects.** `A = Runtime` or `A = Static` adds that capability to the function type. `Pure` adds nothing.
-- **Validation.** Arguments and results are checked against the declared descriptors at the boundary.
+- **Declaration.** A native is declared as `[Native x T "api-id" A]` or, with a type-parameter head,
+  `[Native {x a1 ... an} T "api-id" A]`, where `A` is `Pure`, `Static`, or `Runtime`. `T` is a static Type,
+  evaluated at compile time as if written `[% T]`, and must be a function type of fixed arity whose parameter
+  and result types contain no function or recursive types in v1. A bare name declares a monomorphic native.
+  A `{x a1 ... an}` head declares a polymorphic native: its unconstrained type parameters are bound to
+  placeholder Types only while `T` is evaluated, must be distinct from each other and from `x`, and each must
+  occur in the signature. `T` may be a computed Type that builds list, record, and variant types from the
+  parameters; a nested function type is still rejected, since callbacks are not supported in v1.
+- **Result-ground policy.** In a polymorphic declaration a type parameter may occur in the parameter types of
+  `T` but not in its result type. The result is therefore ground: `Fn([a], String)` is allowed, while
+  `Fn([a], a)` (`identity`) and `Fn([], a)` (a constant result, such as `Unit -> a`) are rejected.
+  Declarations such as `reverse : Fn([List(a)], List(a))` and `first : Fn([List(a)], a)` are not expressible
+  yet. Type parameters carry no constraints; no constraint syntax is provided.
+- **Instantiation.** A type parameter can be instantiated only to a type the native boundary can carry: not a
+  function type, recursive type, handler record (a record whose fields are functions), or unregistered opaque
+  type, nor a type containing one. Opaque types reached through the signature or through an instantiation must
+  be registered; linking checks both the explicit signature ids and the ids recorded for type-variable
+  instantiations. These are the same v1 restrictions that apply to a ground signature, enforced for type
+  variables at the use site.
+- **Contracts.** The declaration is the contract. A native binding's contract is emitted like any other
+  top-level binding (host contracts in [embedding.md](embedding.md)), and a polymorphic one prints its
+  quantified variables in ASCII: `describe : forall a. Fn([a], String)`. A compiled program records each
+  declared native's requirement by API id with its signature, either a ground signature or a scheme, and
+  records the opaque type ids reached through native type-variable instantiations (`native_opaque_types`). A
+  backend may supply only an implementation by API id, with its own version and capabilities; the
+  implementation must conform to the declaration. One API id has one contract in a program; two declarations
+  that disagree on parameters, result, availability, or type-parameter structure are an error (type-parameter
+  names are local). Full host metadata entries remain monomorphic: where metadata is present for a monomorphic
+  declaration it must match the declaration exactly, and registering a full entry for an id declared
+  polymorphic is rejected. Linking requires an implementation for every declared native API; interface-only
+  checking does not.
+- **Effects.** `A = Runtime` or `A = Static` adds that capability to the function type; `Pure` adds nothing.
+  These rules apply to monomorphic and polymorphic declarations alike: a polymorphic `Runtime` contract prints
+  `describe : forall a. Fn([a], String) !Runtime`, and a `Static`/`Runtime` call outside its stage is rejected.
+- **Validation.** Arguments and results are checked against the declared descriptors at the boundary. Ground
+  parameter positions and the ground result are checked at runtime. A parameter position that mentions a type
+  parameter is not reconstructed at runtime: its type is enforced by the checker at the call, and the
+  implementation receives the value the program supplies. Host contract validation has the same structural
+  limit for type-variable positions.
 - **Capabilities.** Named capabilities ("secrets") are granted per runtime evaluation by the host context, and
   are checked by the VM on every call. Preparation grants no capabilities.
 - **Opaque types.** `[NativeType x "id"]` declares an opaque type; its values are host handles.

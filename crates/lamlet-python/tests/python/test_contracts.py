@@ -15,9 +15,9 @@ def test_document_contracts_are_inspectable() -> None:
     assert contract.name == "render"
     assert contract.doc is None
     assert str(contract) == (
-        "render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)"
+        "render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)"
     )
-    assert contract.signature.startswith("∀a.")
+    assert contract.signature.startswith("forall a.")
     assert [c.name for c in doc.contracts()] == ["answer", "render"]
     assert str(doc.contract("answer")) == "answer : Int"
 

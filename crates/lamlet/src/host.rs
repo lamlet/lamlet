@@ -38,6 +38,9 @@ pub type NativeCallback = Rc<dyn Fn(&mut NativeCtx, &[Value]) -> Result<Value, S
 pub struct NativeEntry {
     pub api_id: String,
     pub version: String,
+    /// `params` and `ret` form a monomorphic contract. A polymorphic native declared in Lamlet must be
+    /// registered as an implementation only (see [`NativeImplementation`]); a full entry is incompatible
+    /// with a polymorphic declaration.
     pub params: Vec<TypeDesc>,
     pub ret: TypeDesc,
     pub availability: Availability,
@@ -52,6 +55,7 @@ pub struct NativeEntry {
 
 /// A native implementation supplied without contract metadata. The Lamlet `[Native ...]` declaration is then
 /// the contract; the backend only says how the API id is implemented and identifies that implementation.
+/// This is also how a polymorphic native declared in Lamlet is implemented.
 #[derive(Clone)]
 pub struct NativeImplementation {
     pub api_id: String,
@@ -207,6 +211,7 @@ impl NativeRegistry {
     }
 
     /// Register a callback for an API id declared in Lamlet source.
+    /// This is the path for a polymorphic native: the declaration in Lamlet supplies the scheme.
     pub fn implement(
         &mut self,
         api_id: &str,
@@ -276,24 +281,34 @@ impl NativeRegistry {
 /// The opaque type ids in a native signature, rejecting shapes native calls cannot marshal.
 pub(crate) fn native_signature_types(t: &TypeDesc) -> Result<Vec<Rc<str>>, String> {
     let mut ids = Vec::new();
-    collect_native_signature_types(t, &mut ids)?;
+    collect_native_signature_types(t, &mut ids, false)?;
     Ok(ids)
 }
 
-fn collect_native_signature_types(t: &TypeDesc, ids: &mut Vec<Rc<str>>) -> Result<(), String> {
+/// The same check for one part of a polymorphic native signature, where `Param` placeholders are the declared
+/// type variables.
+pub(crate) fn native_scheme_signature_types(t: &TypeDesc) -> Result<Vec<Rc<str>>, String> {
+    let mut ids = Vec::new();
+    collect_native_signature_types(t, &mut ids, true)?;
+    Ok(ids)
+}
+
+fn collect_native_signature_types(t: &TypeDesc, ids: &mut Vec<Rc<str>>, allow_params: bool) -> Result<(), String> {
     match t {
         TypeDesc::Func(..) => Err("function-typed native arguments/results (callbacks) are not supported in v1".into()),
-        TypeDesc::Mu(..) | TypeDesc::Bound(_) | TypeDesc::Param(..) => {
+        TypeDesc::Mu(..) | TypeDesc::Bound(_) => {
             Err("recursive types in native arguments/results are not supported in v1".into())
         }
+        TypeDesc::Param(..) if !allow_params => Err("type placeholders in native arguments/results are not allowed".into()),
+        TypeDesc::Param(..) => Ok(()),
         TypeDesc::Opaque(id) => {
             ids.push(id.clone());
             Ok(())
         }
-        TypeDesc::List(t) => collect_native_signature_types(t, ids),
+        TypeDesc::List(t) => collect_native_signature_types(t, ids, allow_params),
         TypeDesc::Record(fs) | TypeDesc::Variant(fs) => {
             for (_, t) in fs {
-                collect_native_signature_types(t, ids)?;
+                collect_native_signature_types(t, ids, allow_params)?;
             }
             Ok(())
         }

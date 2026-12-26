@@ -10,10 +10,12 @@ availability. The local name and documentation belong to the declaring scope, so
 different local names or docs. A backend supplies only an implementation for that API id, together with its
 version and runtime capabilities. It cannot change the contract.
 
-- One API id has one contract throughout a check. Two declarations that disagree on parameters, result, or
-  availability are an error.
+- One API id has one contract throughout a check. Two declarations that disagree on parameters, result,
+  availability, or type-parameter structure are an error. Type-parameter names are local, so declarations that
+  differ only in those names agree.
 - A registered native with full metadata keeps working as before. Where metadata and a declaration are both
-  present they must still agree exactly.
+  present they must still agree exactly. Full metadata remains monomorphic and cannot declare a polymorphic
+  native.
 - A backend may register an implementation without contract metadata. The declaration is then the only contract.
 - Linking requires an implementation for every native API the program declares. `require_linked` controls
   whether checking requires it already.
@@ -25,6 +27,34 @@ version and runtime capabilities. It cannot change the contract.
   a capability fails with a capability diagnostic; capabilities are granted per runtime instance.
 - An implementation's version is part of the fingerprint. Hosts must change it when the observable behaviour, or
   the data captured by a static implementation, changes.
+
+## Polymorphic declarations
+
+A declaration head may bind type parameters, for example
+`[Native {describe a} {Fn {' a} String} "host.poly/describe" Pure]`. A bare name is a monomorphic declaration.
+The type parameters are unconstrained and local to the declaration:
+
+- They must be distinct from each other and from the binding name, and each must occur in the signature.
+- They may occur in parameter positions but not in the result. The result must be ground, so `identity`
+  (`Fn([a], a)`), constant-result declarations, `reverse`, and `first` are rejected.
+- A type parameter can instantiate only to a type the native boundary can carry: not a function type,
+  recursive type, handler record (a record of functions), or unregistered opaque type, nor a type containing
+  one. Opaque types reached through the signature or through an instantiation still need registration: a
+  scheme's `opaque_types` lists the explicit ids, `Program::native_opaque_types` lists the ids reached through
+  instantiations, and linking checks both.
+- The boundary checks ground parameter positions and the ground result. A parameter position that mentions a
+  type parameter is not reconstructed at runtime; the checker enforces it at the call, and the implementation
+  receives the value.
+- A polymorphic native is registered with an implementation only: `NativeRegistry::implement` or
+  `register_implementation` in Rust, `add_native` in Python. A full `NativeEntry` is rejected for an id
+  declared polymorphic, and `NativeRegistry::declarations` writes only monomorphic declarations.
+- A native binding has a host contract like any other top-level binding; a polymorphic one prints with ASCII
+  `forall` and `=>`, for example `describe : forall a. Fn([a], String)`. `NativeRequirement::signature` carries
+  either a ground signature or a scheme.
+- Availability is part of the contract and is unchanged for type-parameter heads: a `Runtime` polymorphic
+  native is not callable during preparation, and its contract carries `!Runtime`.
+
+Constraints on type parameters are not part of this milestone.
 
 ## Compile-time inputs
 

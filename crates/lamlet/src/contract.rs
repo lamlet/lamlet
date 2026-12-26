@@ -696,10 +696,10 @@ fn write_scheme(f: &mut fmt::Formatter<'_>, scheme: &TypeScheme) -> fmt::Result 
     let names: Vec<String> = (0..scheme.vars.len()).map(var_name).collect();
     let clauses = scheme.constraint_clauses();
     if !names.is_empty() {
-        write!(f, "∀{}.", names.join(" "))?;
+        write!(f, "forall {}.", names.join(" "))?;
     }
     if !clauses.is_empty() {
-        write!(f, " {} ⇒", clauses.join(", "))?;
+        write!(f, " {} =>", clauses.join(", "))?;
     }
     if !names.is_empty() || !clauses.is_empty() {
         write!(f, " ")?;

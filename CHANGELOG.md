@@ -23,6 +23,28 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 - Field constraints retain the source span of the label access that introduced them. The origins travel with
   constraints through inference, generalization, instantiation, and unification, so validation can report
   where an inferred requirement came from.
+- Polymorphic native declarations under a safe result-ground policy: a `[Native {name a...} T "api-id" A]`
+  head binds unconstrained type parameters, which must be unique and used in parameter positions; the result
+  must be ground, so `identity`, `reverse`, and `first` are rejected. Type parameters can instantiate only to
+  types the native boundary can carry (not functions, recursive types, unregistered opaque types, or handler
+  records). Ground parameter positions and the ground result are checked at the boundary; type-variable
+  positions are not reconstructed at runtime. Native bindings with type-parameter heads now yield quantified
+  host contracts, and `NativeRequirement` carries a `NativeSignature::Ground` or `NativeSignature::Scheme`.
+  Opaque type ids reached through native type-variable instantiations are recorded in
+  `Program::native_opaque_types` and validated at link time. Source-declared polymorphic natives use
+  implementation-only registration (`NativeRegistry::implement`, Python `add_native`); full `NativeEntry`
+  metadata remains monomorphic. Constraints on native type parameters are deferred to a future milestone.
+
+### Changed
+
+- Contract signatures now print with ASCII `forall` and `=>` instead of Unicode `∀` and `⇒`, for example
+  `describe : forall a. Fn([a], String)` and
+  `render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)`, in Rust and Python.
+- **Low-level API migration.** `NativeRequirement` now has `signature: NativeSignature` (crate-root;
+  `Ground { params, ret }` or `Scheme { scheme, arity, opaque_types }`) instead of `params`/`ret`, and
+  `NativeFn` (in `lamlet::value`) now has `arity` and `param_checks: Vec<Option<TypeDesc>>` instead of
+  `params`; its `name`, `api_id`, `ret`, and `availability` fields remain. `Program` also gains
+  `native_opaque_types: Vec<Rc<str>>`. The supported `lamlet::embed` surface is unchanged.
 
 ## 0.4.5 (2026-12-25)
 
