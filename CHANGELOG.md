@@ -17,7 +17,8 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
   both `HostContract` (Rust) and `Contract.validate` (Python). The Python failure is a `ContractError`
   (a `ValueMismatchError`) with structured path and origin attributes. Open record positions accept extra
   fields; closed records require an exact field set. Function-typed positions accept callable values, and
-  handler records require callable fields, without checking signatures or arity. Validation is a preflight and
+  handler records require callable fields, without checking signatures or arity. Handlers must cover closed
+  variants exactly for a full match and may omit handlers for a partial match. Validation is a preflight and
   does not reconstruct full ground types.
 - Field constraints retain the source span of the label access that introduced them. The origins travel with
   constraints through inference, generalization, instantiation, and unification, so validation can report

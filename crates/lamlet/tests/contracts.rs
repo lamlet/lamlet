@@ -361,3 +361,40 @@ fn function_typed_positions_accept_any_callable() {
     assert_eq!(error.received, "Int");
     assert!(error.message.unwrap().contains("callable"));
 }
+
+#[test]
+fn handler_records_must_cover_closed_variant_alternatives() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[# {f v h} {match {: v {Variant {' {Field \"a\" Int}}}} h}]\n\
+         $[# {inc x} {+ x 1}]\n",
+    );
+    let contract = doc.contract("f").unwrap();
+    let variant = Value::variant("a", Value::Int(3));
+    let empty = Value::record(vec![]);
+    let error = contract.validate_args(&[variant.clone(), empty]).unwrap_err();
+    assert_eq!(error.path, "argument[1].a");
+    assert_eq!(error.expected, "a handler function");
+    assert_eq!(error.received, "missing");
+
+    let inc = doc.binding("inc").unwrap().value;
+    let handler = Value::record(vec![("a".into(), inc.clone())]);
+    contract.validate_args(&[variant.clone(), handler]).unwrap();
+    let extra = Value::record(vec![("a".into(), inc.clone()), ("b".into(), inc)]);
+    let error = contract.validate_args(&[variant, extra]).unwrap_err();
+    assert_eq!(error.path, "argument[1].b");
+}
+
+#[test]
+fn partial_handler_records_may_omit_known_alternatives() {
+    let doc = check(
+        "$[Import* std]\n\
+         $[# {f v h d} {matchElse {: v {Variant {' {Field \"a\" Int}}}} h d}]\n\
+         $[# {inc x} {+ x 1}]\n",
+    );
+    let contract = doc.contract("f").unwrap();
+    let variant = Value::variant("a", Value::Int(3));
+    let empty = Value::record(vec![]);
+    let default = doc.binding("inc").unwrap().value;
+    contract.validate_args(&[variant, empty, default]).unwrap();
+}

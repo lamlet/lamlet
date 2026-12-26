@@ -420,6 +420,33 @@ impl TypeScheme {
         } else if !c.handles.is_empty() {
             match value {
                 Value::Record(actual) => {
+                    for case in &c.handles {
+                        let Some(expected) = self.closed_variant_alternatives(&case.other) else {
+                            continue;
+                        };
+                        if !case.partial {
+                            for alt in &expected {
+                                if !actual.iter().any(|(name, _)| name.as_ref() == alt.as_str()) {
+                                    return Err(self.error(
+                                        &record_field_path(path, alt),
+                                        "a handler function",
+                                        "missing",
+                                        format!("no handler for alternative `#{}`", alt),
+                                    ));
+                                }
+                            }
+                        }
+                        for (name, _) in actual.iter() {
+                            if !expected.iter().any(|alt| alt.as_str() == name.as_ref()) {
+                                return Err(self.error(
+                                    &record_field_path(path, name),
+                                    "no handler for that alternative",
+                                    "field present",
+                                    format!("the variant has no alternative `#{}`", name),
+                                ));
+                            }
+                        }
+                    }
                     for (name, handler) in actual.iter() {
                         if !handler.is_callable() {
                             return Err(self.error(
@@ -442,6 +469,23 @@ impl TypeScheme {
             }
         }
         Ok(())
+    }
+
+    /// The known alternatives of a closed variant, used to check a handler record's coverage. An open variant
+    /// variable has no required handler labels.
+    fn closed_variant_alternatives(&self, ty: &ContractType) -> Option<Vec<String>> {
+        match ty {
+            ContractType::Variant(alts) => Some(alts.iter().map(|(name, _)| name.clone()).collect()),
+            ContractType::Var(i) => {
+                let shape = self.variant_shape(*i);
+                if shape.closed {
+                    Some(shape.alts.into_iter().map(|(name, _)| name).collect())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     fn variant_shape(&self, i: usize) -> VariantShape {
