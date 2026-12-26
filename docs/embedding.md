@@ -104,8 +104,9 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 
 - `doc.binding("name")` returns a static top-level binding: its value, type, and doc comment.
   `doc.bindings()` lists them all.
-- `doc.contract("name")` returns the inferred contract of one of the document's own top-level value bindings;
-  `doc.contracts()` lists them all. Contracts are described below.
+- `doc.contract("name")` returns the host contract of one of the document's own top-level value bindings
+  (inferred for ordinary bindings, declared for natives); `doc.contracts()` lists them all. Contracts are
+  described below.
 - `doc.doc("name")` returns the doc comment of any name in scope.
 - `doc.dependencies()` lists the packages the document loaded.
 - `doc.fingerprint()` identifies the compiled program (source, packages, versions, natives, and the native
@@ -118,10 +119,11 @@ Every location and diagnostic then names the line in `chapter.md`, not in the bl
 
 ### Inferred host contracts
 
-A contract is a self-contained description of the data a binding accepts. It is inferred from the same
-`has` constraints as the function type, but it is not a ground `TypeDesc`: it keeps variables, constraints,
-resolved capability effects, and, when known, the source locations of field requirements, and can be inspected
-without the checker or an instance.
+A contract is a self-contained description of the data a binding accepts. For an ordinary binding it is
+inferred from the same `has` constraints as the function type; for a native declaration it is the declared
+signature. It is not a ground `TypeDesc`: it keeps variables, constraints, resolved capability effects, and,
+when known, the source locations of field requirements, and can be inspected without the checker or an
+instance.
 
 ```rust
 let doc = engine.check(SourceFile::new(
@@ -130,8 +132,12 @@ let doc = engine.check(SourceFile::new(
 ))?;
 let contract = doc.contract("render")?;
 println!("{contract}");
-// render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)
+// render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)
 ```
+
+A native binding's contract is emitted like any other top-level binding's. A declaration with a type-parameter
+head yields a quantified contract, for example `describe : forall a. Fn([a], String)`; a monomorphic
+declaration yields its ground signature.
 
 The host can validate values before a call:
 
@@ -265,7 +271,8 @@ A native callback may call back into the host, including the engine. It cannot s
 
 ### Declarations
 
-A document has to declare the natives it uses. The registry writes those declarations:
+A document has to declare the natives it uses. For natives registered with full metadata, the registry writes
+those declarations:
 
 ```rust
 let package = engine.natives().declarations("garden")?;   // Lamlet source, one declaration per native
@@ -276,7 +283,8 @@ engine.set_resolver(packages);
 ```
 
 Names come from the last part of the id: `garden.count/leaves` is `leaves`, and `make-widget` would be
-`makeWidget`. Two natives with the same name are an error.
+`makeWidget`. Two natives with the same name are an error. The writer only emits full `NativeEntry` metadata,
+which is monomorphic; a polymorphic declaration is written in source (see below).
 
 ### Implementations without metadata
 
@@ -296,8 +304,57 @@ parameter, result, and availability types are used for checking and at the bound
 change them. The implementation's version and capabilities contribute to the fingerprint. Registering a full
 `NativeEntry` still works and its metadata is checked against the declaration.
 
+### Polymorphic declarations
+
+A native may bind type parameters in its declaration head. The head's type parameters are unconstrained and
+must be unique and used in the signature; they may occur in parameter positions only, and the result must be
+ground:
+
+```text
+$[Import* std]
+$[Native {describe a} {std::Fn {' a} std::String} "host.poly/describe" Pure]
+```
+
+The host registers only an implementation for the API id:
+
+```rust
+engine
+    .natives_mut()
+    .implement("host.poly/describe", "1", vec![], |_, _| Ok(Value::str("ok")))
+    .expect("register native implementation");
+```
+
+A document can call `{describe 1}` or `{describe "x"}`, and `doc.contract("describe")` prints
+`describe : forall a. Fn([a], String)`.
+
+- Type parameters may not appear in the result. `identity : Fn([a], a)` and `Fn([], a)` are rejected;
+  `reverse` and `first` are not expressible yet. No type-parameter constraints or constraint syntax are
+  available in this version.
+- A type parameter can instantiate only to a type the native boundary can carry: not a function type,
+  recursive type, unregistered opaque type, or handler record (a record of functions), nor a type containing
+  one. Opaque types reached through the signature or through an instantiation must be registered; linking
+  checks the explicit signature ids and those recorded for instantiations.
+- Register only an implementation (`implement` or `register_implementation`). Full metadata entries
+  (`NativeEntry`) remain monomorphic; registering one for an id declared polymorphic is rejected, and
+  `NativeRegistry::declarations` does not generate polymorphic declarations.
+- At runtime, ground parameter positions and the ground result are checked. A parameter position that
+  mentions a type parameter is not reconstructed; the callback receives the value the program supplies. A
+  host that calls a generic binding directly must satisfy its generic argument positions itself; those calls
+  are not rechecked against the scheme.
+- Availability is unchanged: a `Runtime` polymorphic native is callable only at runtime, and its contract
+  carries `!Runtime`.
+- The crate-level compiled program (`lamlet::Program`) records one requirement per native API id in its
+  `native_requirements`; each `NativeRequirement` carries a crate-root `NativeSignature`, either
+  `Ground { params, ret }` or `Scheme { scheme, arity, opaque_types }` (where `opaque_types` lists the explicit
+  opaque ids in the signature). It also has `native_opaque_types: Vec<Rc<str>>`, the opaque type ids reached
+  through native type-variable instantiations during checking; linking an `Instance` requires both sets of ids
+  to be registered (a missing id is a `Link` error). The embedding `Document` exposes contracts and the
+  fingerprint, not the program; use the crate-level API if you need to inspect requirements.
+
 `check_interface` accepts declarations without implementations. Linking an instance requires an implementation
-for every declared native API; `Options::require_linked` makes that requirement apply during checking as well.
+for every declared native API and registration of every opaque type id the program records (explicit and
+instantiation-reached); `Options::require_linked` makes the implementation requirement apply during checking as
+well.
 `NativeRegistry::set_implementation` replaces an implementation while keeping any registered contract metadata.
 
 ### Host objects

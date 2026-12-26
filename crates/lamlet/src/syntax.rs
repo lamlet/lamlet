@@ -628,7 +628,16 @@ pub struct MacroClause {
 pub enum Decl {
     Def { name: String, name_span: Span, init: Expr, span: Span, doc: Option<String> },
     Import { kind: ImportKind, package: String, alias: Option<String>, span: Span },
-    Native { name: String, name_span: Span, ty: Expr, api_id: String, availability: Availability, span: Span, doc: Option<String> },
+    Native {
+        name: String,
+        name_span: Span,
+        type_params: Vec<(String, Span)>,
+        ty: Expr,
+        api_id: String,
+        availability: Availability,
+        span: Span,
+        doc: Option<String>,
+    },
     NativeType { name: String, name_span: Span, type_id: String, span: Span, doc: Option<String> },
     /// `[Macro !name {pattern template}...]`; `name` is the binding key (`!name`).
     Macro { name: String, name_span: Span, clauses: Vec<MacroClause>, span: Span, doc: Option<String> },
@@ -885,8 +894,21 @@ fn bracket(items: &[Syntax], span: Span, doc: Option<String>) -> DResult<Item> {
             Item::Decls(vec![Decl::Import { kind, package: base_name(&pkg).to_string(), alias, span }])
         }
         "Native" => {
-            arity(items, 5, "`[Native name Type \"api-id\" availability]`", span)?;
-            let (n, ns) = param(&items[1], "a native binding name")?;
+            arity(items, 5, "`[Native name-or-{name params...} Type \"api-id\" availability]`", span)?;
+            let (n, ns, type_params) = match &items[1] {
+                Syntax::Brace(head, hspan) => {
+                    let (n, ns) = match head.first() {
+                        Some(h) => param(h, "a native binding name")?,
+                        None => return syntax_err("a native head `{name params...}` needs a name", *hspan),
+                    };
+                    let params = head[1..].iter().map(|p| param(p, "a type parameter name")).collect::<DResult<Vec<_>>>()?;
+                    (n, ns, params)
+                }
+                other => {
+                    let (n, ns) = param(other, "a native binding name, or a head `{name params...}`")?;
+                    (n, ns, vec![])
+                }
+            };
             let ty = parse_expr(&items[2])?;
             let api_id = string(items.get(3), "an API ID", span)?;
             let availability = match items[4].ident() {
@@ -895,7 +917,7 @@ fn bracket(items: &[Syntax], span: Span, doc: Option<String>) -> DResult<Item> {
                 Some("Runtime") => Availability::Runtime,
                 _ => return syntax_err("availability must be Pure, Static, or Runtime", items[4].span()),
             };
-            Item::Decls(vec![Decl::Native { name: n, name_span: ns, ty, api_id, availability, span, doc }])
+            Item::Decls(vec![Decl::Native { name: n, name_span: ns, type_params, ty, api_id, availability, span, doc }])
         }
         "NativeType" => {
             arity(items, 3, "`[NativeType name \"type-id\"]`", span)?;

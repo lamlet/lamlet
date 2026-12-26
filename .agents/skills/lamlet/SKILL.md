@@ -75,6 +75,7 @@ f"{Hi "$name", ${e}}"   template, a String: text exactly as written up to the fi
 [Macro !name {pattern template} ...]                   pattern macro
 [Macro !name [kw ...] {pattern template} ...]          ... whose patterns match the keywords kw literally
 [Native name {Fn {' A B} R} "api.id/x" Pure|Static|Runtime]   typed host function (signature runs as [% …])
+[Native {name a b} {Fn {' a b} String} "api.id/x" Pure]      the same, with type parameters (result is ground)
 [NativeType Name "type.id"]                            opaque host type
 [Type {T a} rollT unrollT body]  [Type T rollT unrollT body]   iso-recursive type (body runs as [% …]; §3)
 ```
@@ -158,6 +159,15 @@ Tree(a)                           a declared recursive type
 - **Effects.** Function types carry capabilities (`!Runtime` or `!Static`) that come from natives. Calling adds
   them to the caller, ascription cannot remove them, and they show in printed types (`Fn([], Float) !Runtime`).
 - **No higher-rank types.** A lambda *parameter* used at two types must be let-bound instead.
+- **Native type parameters.** A native declaration head may bind type parameters:
+  `[Native {describe a} {Fn {' a} String} "host.poly/describe" Pure]`. They are unconstrained, must be unique
+  (and distinct from the binding name) and used in parameter positions, and may not appear in the result:
+  `identity : Fn([a], a)` and `Fn([], a)` are rejected, so `reverse` and `first` are not available yet.
+  A type parameter may instantiate only to a type the native boundary can carry: not a function type, recursive
+  type, unregistered opaque type, or handler record (a record of functions), nor a type containing one. The
+  declaration is the contract, printed with ASCII `forall`/`=>` (e.g. `describe : forall a. Fn([a], String)`);
+  a host registers only an implementation by API id (full metadata entries stay monomorphic). There is no
+  constraint syntax yet.
 
 ### Recursive types
 
@@ -374,8 +384,11 @@ Don't emulate these by guessing at syntax:
   - parentheses or infix operators
   - type classes, method dispatch by type, mutual recursion, mutually recursive or non-regular types, or
     equi-recursive types (a recursive type is never its structure: roll and unroll it)
-  - polymorphic computed types (`{List a}`)
+  - polymorphic computed types (`{List a}` in ordinary code; the placeholders of a `[Type ...]` body or a
+    native declaration head are declaration-scoped exceptions, §3)
   - higher-rank types
+  - result-polymorphic native declarations (`identity`, `reverse`, `first`) or constraints on native type
+    parameters
   - string indexing primitives (use `chars`, `substr`, `nth`)
   - procedural macros
 - **Not in the tooling:** portable compiled artifacts, and multiple diagnostics per check (checking stops at the
@@ -447,7 +460,8 @@ Display formats used in `expect:` lines:
   `Intrinsic` to `crates/lamlet/src/builtins.rs` with a scheme (for example `forall a:Eq. Fn([a], Int)`), and
   justify it in `docs/spec.md` §8. The checker must never get per-primitive code.
 - **Host functionality** is a native (`[Native ...]` plus a registration in Rust), never a primitive. See the
-  `lamlet-embedding` skill and its `references/host-api.md`.
+  `lamlet-embedding` skill and its `references/host-api.md`. A native declaration may bind type parameters in its
+  head (§3); a host registers only an implementation for such an id, since full metadata stays monomorphic.
 - **Language changes** must keep the invariants of §1: no name- or type-directed special cases, explicit
   staging, determinism. Record the decision in `docs/rationale.md`, and update `docs/spec.md` and
   `docs/quick-start.md`.

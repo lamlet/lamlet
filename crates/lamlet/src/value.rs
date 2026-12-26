@@ -142,7 +142,10 @@ pub struct Closure {
 pub struct NativeFn {
     pub name: String,
     pub api_id: String,
-    pub params: Vec<TypeDesc>,
+    pub arity: usize,
+    /// Per-argument runtime checks. `None` marks a position that contains a native scheme variable; its
+    /// type is enforced by the checker and is not reconstructed at run time.
+    pub param_checks: Vec<Option<TypeDesc>>,
     pub ret: TypeDesc,
     pub availability: crate::syntax::Availability,
 }

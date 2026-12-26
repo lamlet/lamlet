@@ -86,6 +86,8 @@ let data = Data::from_value(&value)?;                          // plain, Send + 
   Add `package` to a `MemoryResolver` (`resolver.add("host", &package, Exports::All)`), and documents use
   `[Import* host]`. Names come from the id's last segment (`make-widget` → `makeWidget`, type `widget` →
   `Widget`). `Opaque<T>` derefs to `&T`; `T`'s `Drop` runs when the last handle is gone.
+  The builder registers a full monomorphic `NativeEntry`; for a polymorphic declaration, write the source
+  declaration by hand and register only an implementation with `implement` (below).
 - **Build-time check.** `engine.check_interface(file)` checks declarations and native metadata without calling
   implementations. A `[% ...]` that calls a native fails it, because preparation needs the implementation.
 - **Inferred contracts.** `doc.contract("name")` / `doc.contracts()` return self-contained `HostContract`s for
@@ -141,13 +143,37 @@ let v = inst.call(&f, vec![Value::Int(21)], ctx, Limits::default())?;           
   defaults are in `Limits::default()`; preparation uses `Limits::static_default()`.
 - **Cancellation.** `inst.cancel_flag()` returns an `Arc<AtomicBool>` that stops a running evaluation.
 - **Native contracts.** A native is declared in source as
-  `[Native name {Fn {' A B} R} "api-id" Pure|Static|Runtime]`. The declaration supplies the contract. If the
-  registry also has metadata for the id it must match (types and availability). A backend may supply only an
-  implementation with `natives.implement(api_id, version, capabilities, callback)` or a full `NativeEntry`.
-  Linking requires an implementation and requires every opaque type id in the signature to be registered with
-  `register_type`. `set_implementation` replaces an implementation while keeping registered metadata.
+  `[Native name {Fn {' A B} R} "api-id" Pure|Static|Runtime]`, or with a type-parameter head
+  `[Native {name a b} {Fn {' a b} String} "api-id" Pure|Static|Runtime]`. The declaration supplies the
+  contract. If the registry also has metadata for the id it must match (types and availability). A backend may
+  supply only an implementation with `natives.implement(api_id, version, capabilities, callback)` (or
+  `register_implementation`), or a full `NativeEntry`. Full metadata is monomorphic; a full entry for an id
+  declared polymorphic is rejected, and `declarations()` writes only monomorphic declarations.
+  In a type-parameter head, the parameters are unconstrained and must be unique and used in parameter
+  positions; the result must be ground (`identity`, `reverse`, and `first` are rejected), and the parameters
+  cannot instantiate to function types, recursive types, unregistered opaque types, or handler records (nor
+  types containing them). At runtime, ground parameter positions and the ground result are checked; a
+  type-variable position is not reconstructed, so direct host calls to generic bindings must satisfy those
+  positions themselves. Native bindings have host contracts like other top-level bindings; a polymorphic one
+  prints e.g. `describe : forall a. Fn([a], String)`.
+  Linking requires an implementation for every declared native API; it also requires every explicit opaque type
+  id in the declared signature, and every opaque type id in `Program::native_opaque_types` (reached through
+  type-variable instantiations during checking), to be registered with `register_type`. `set_implementation`
+  replaces an implementation while keeping registered metadata.
   Function-typed native arguments are not supported in v1. Opaque host types are declared with
   `[NativeType T "type-id"]` plus `NativeRegistry::register_type`.
+- **Native requirements.** `Program::native_requirements` holds one `NativeRequirement { api_id, availability,
+  signature }` per declared native API id. `NativeSignature` is `Ground { params, ret }` for a bare-name
+  declaration or `Scheme { scheme, arity, opaque_types }` for a type-parameter head; `scheme` is the
+  `TypeScheme` printed by contracts, `arity` is the number of outer function arguments, and `opaque_types`
+  lists the opaque type ids named explicitly in the declared signature. `Program::native_opaque_types` lists
+  the opaque type ids reached through native type-variable instantiations during checking; `Instance` linking
+  requires those, and the explicit ids in ground or `Scheme` signatures, to be registered (a missing id is a
+  `Link` error). The VM checks only ground parameter positions and the ground result.
+- **Native values.** `lamlet::value::NativeFn` carries `name`, `api_id`, `arity`,
+  `param_checks: Vec<Option<TypeDesc>>`, `ret`, and `availability`. A `None` entry in `param_checks` marks a
+  parameter position that mentions a type parameter and is not reconstructed at runtime; a ground position
+  carries its `TypeDesc`.
 - **Preparation inputs.** `CompileInputs::set_input` stores plain data (validated and canonicalized through
   `Data`); `engine.check_with(file, &inputs)` exposes it to `Static`/`Pure` natives through `ctx.input` during
   checking. Inputs are separate from instance inputs, are part of the document fingerprint, and key the cached

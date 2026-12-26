@@ -21,7 +21,7 @@ fn contracts_are_self_contained_and_display_inferred_constraints() {
     assert_eq!(contract.name(), "render");
     assert_eq!(
         contract.to_string(),
-        "render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)"
+        "render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)"
     );
     let schemes: Vec<String> = contract.scheme().vars().iter().map(|v| format!("{:?}", v.kind)).collect();
     assert_eq!(schemes, ["Forall"]);
@@ -117,7 +117,7 @@ fn validates_variant_alternatives() {
               {none u \"none\"}}]\n",
     );
     let contract = doc.contract("describe").unwrap();
-    assert!(contract.to_string().starts_with("describe : ∀a b."));
+    assert!(contract.to_string().starts_with("describe : forall a b."));
     contract.validate(&Value::variant("some", Value::Int(2))).unwrap();
     contract.validate(&Value::variant("none", Value::Unit)).unwrap();
     let error = contract.validate(&Value::variant("other", Value::Unit)).unwrap_err();
@@ -135,7 +135,7 @@ $[# {size t} {!case {unrollTree t} {leaf u 0} {node n {+ {+ {size {.l n}} 1} {si
 "#;
     let doc = check(source);
     let contract = doc.contract("size").unwrap();
-    assert_eq!(contract.to_string(), "size : ∀a. Fn([Tree(a)], Int)");
+    assert_eq!(contract.to_string(), "size : forall a. Fn([Tree(a)], Int)");
     let leaf = Value::variant("leaf", Value::Unit);
     contract.validate(&leaf).unwrap();
     let node = Value::variant(
@@ -190,7 +190,7 @@ fn field_origins_survive_generalization_and_reuse() {
     let contract = doc.contract("render").unwrap();
     assert_eq!(
         contract.to_string(),
-        "render : ∀a. a has .name : String ⇒ Fn([a], String)"
+        "render : forall a. a has .name : String => Fn([a], String)"
     );
     let error = contract.validate(&Value::record(vec![])).unwrap_err();
     assert_eq!(error.path, "value.name");

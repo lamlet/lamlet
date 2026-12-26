@@ -48,9 +48,9 @@ compile_inputs=None)` checks and renders in one call.
 
 ## Contracts
 
-`Document.contract(name)` returns the inferred host contract for one of the document's own top-level
-bindings, and `Document.contracts()` returns all of them in name order. A contract is a self-contained,
-read-only object; it needs no instance and can validate host data.
+`Document.contract(name)` returns the host contract for one of the document's own top-level bindings
+(inferred for ordinary bindings, declared for natives), and `Document.contracts()` returns all of them in name
+order. A contract is a self-contained, read-only object; it needs no instance and can validate host data.
 
 ```python
 SOURCE = """$[Import* std]
@@ -59,7 +59,7 @@ $[# {render data} {++ {.prefix data} {.name data}}]
 doc = lamlet.compile(SOURCE, filename="template.lam")
 contract = doc.contract("render")
 print(contract)
-# render : ∀a. a has .name : String, a has .prefix : String ⇒ Fn([a], String)
+# render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)
 contract.validate({"prefix": "WBE", "name": "Box", "extra": True})  # extra fields are accepted
 
 try:
@@ -77,9 +77,13 @@ except lamlet.ContractError as error:
 |---|---|
 | `name` | The binding's name |
 | `doc` | The binding's doc string, when it has one |
-| `signature` | The inferred type and constraints, without the binding name |
+| `signature` | The type and constraints (inferred, or declared for a native), without the binding name |
 | `str(contract)` | The full signature, `name : ...` |
 | `validate(*args)` | For a function, validate the call arguments. For a non-function, validate one value. |
+
+A native binding's contract is emitted like any other top-level binding's. A polymorphic native declaration with
+a type-parameter head (see [Natives](#natives)) yields a quantified signature, for example
+`describe : forall a. Fn([a], String)`.
 
 Contract validation checks required record fields, variant alternatives, and `Num`, `Ord`, `Eq`, and `Scalar`
 constraints. A variable kept open accepts extra fields; an inferred closed record requires its exact field
@@ -111,6 +115,32 @@ assert doc.render() == "The limit is 41.\n"
 Later compilations see the change; documents already compiled keep their snapshot. The callback receives a
 `NativeContext` followed by the declared Lamlet arguments. Arguments and the result use the value conversions
 below; the declaration in Lamlet supplies the types. The callback cannot change the declared availability.
+
+`add_native` registers an implementation by API id, which is also how a polymorphic native is implemented. A
+polymorphic declaration uses a type-parameter head:
+
+```python
+SOURCE = """$[Import* std]
+$[Native {describe a} {std::Fn {' a} std::String} "host.poly/describe" Pure]
+$[# {one} {describe 1}]
+$[# {text} {describe "x"}]
+"""
+
+engine = lamlet.Engine()
+engine.add_native("host.poly/describe", lambda ctx, value: f"{type(value).__name__}:{value}")
+doc = engine.compile(SOURCE)
+assert doc.instance().call("text") == "str:x"
+assert str(doc.contract("describe")) == "describe : forall a. Fn([a], String)"
+```
+
+The type parameter is unconstrained and may occur only in parameter positions; the result must be ground, so
+declarations such as `identity : Fn([a], a)`, `reverse`, and `first` are rejected. A type parameter cannot
+instantiate to a function type, a recursive type, an unregistered opaque type, a handler record (a record of
+functions), or a type containing one. At runtime, ground argument positions and the ground result are checked;
+a position that mentions a type parameter is not reconstructed, so the callback receives the converted value
+as the program supplies it. Direct calls to generic bindings must satisfy their type-variable argument
+positions in host code; those positions are not rechecked. No type-parameter constraints are available in this
+version.
 
 `NativeContext` has:
 

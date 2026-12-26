@@ -28,7 +28,7 @@ pub mod vm;
 
 use crate::bytecode::Code;
 use crate::check::{check_module, Access, Binding, ModuleMode, RegionInfo, Session};
-use crate::contract::{HostContract, MuConverter};
+use crate::contract::{HostContract, MuConverter, TypeScheme};
 use crate::source::{DiagKind, Diagnostic, Segment, SourceMap, Span};
 use crate::syntax::Availability;
 use crate::types::TypeDesc;
@@ -68,13 +68,28 @@ impl Default for Options {
     }
 }
 
+/// The signature a program requires from a native.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeSignature {
+    /// A monomorphic signature with ground parameter and result types.
+    Ground { params: Vec<TypeDesc>, ret: TypeDesc },
+    /// A declared polymorphic signature. `arity` is the number of outer function arguments; the scheme carries
+    /// the quantified variables and their (currently hidden) native-representability requirement.
+    Scheme {
+        scheme: TypeScheme,
+        arity: usize,
+        /// Explicit opaque types in the declared signature. Opaque types reached through type-variable
+        /// instantiations are recorded separately in [`Program::native_opaque_types`].
+        opaque_types: Vec<Rc<str>>,
+    },
+}
+
 /// A native requirement recorded in a compiled program; it is rebound by API ID when instantiating.
 #[derive(Clone, Debug)]
 pub struct NativeRequirement {
     pub api_id: String,
-    pub params: Vec<TypeDesc>,
-    pub ret: TypeDesc,
     pub availability: Availability,
+    pub signature: NativeSignature,
 }
 
 /// Immutable compiled code shared by any number of instances.
@@ -84,6 +99,9 @@ pub struct Program {
     /// Package initializers in dependency order.
     pub package_inits: Vec<(String, Rc<Code>)>,
     pub native_requirements: Vec<NativeRequirement>,
+    /// Opaque type ids reached through native type variables during checking. A receiver must have these
+    /// registered, just as it must have the explicit opaque types in native signatures.
+    pub native_opaque_types: Vec<Rc<str>>,
     /// Cache identity: source, dependencies, language/bytecode versions, and native metadata.
     pub fingerprint: u64,
 }
@@ -258,11 +276,8 @@ fn check_in(mut s: Session, file: source::SourceFile) -> Result<Document, Failur
         entry,
         n_globals: s.n_globals as usize,
         package_inits: s.package_inits.clone(),
-        native_requirements: s
-            .native_requirements
-            .iter()
-            .map(|(id, (p, r, a))| NativeRequirement { api_id: id.clone(), params: p.clone(), ret: r.clone(), availability: *a })
-            .collect(),
+        native_requirements: s.native_requirements.values().cloned().collect(),
+        native_opaque_types: s.tcx.native_opaque_uses(),
         fingerprint: fnv1a(fp.as_bytes()),
     };
     let dependencies = s.dependencies.clone();
@@ -304,22 +319,57 @@ impl Instance {
         for (_, c) in &program.package_inits {
             verify(c)?;
         }
-        for req in &program.native_requirements {
-            if let Some(e) = natives.entries.get(&req.api_id) {
-                if e.params != req.params || e.ret != req.ret || e.availability != req.availability {
-                    return Err(Diagnostic::new(DiagKind::Native, format!("native API `{}` is registered with an incompatible contract", req.api_id), None));
-                }
+        for id in &program.native_opaque_types {
+            if !natives.types.contains_key(&**id) {
+                return Err(Diagnostic::new(
+                    DiagKind::Native,
+                    format!("native type `{}` used through a polymorphic native is not registered", id),
+                    None,
+                ));
             }
-            for t in req.params.iter().chain(std::iter::once(&req.ret)) {
-                for id in crate::host::native_signature_types(t)
-                    .map_err(|message| Diagnostic::new(DiagKind::Native, message, None))?
-                {
-                    if !natives.types.contains_key(&*id) {
+        }
+        for req in &program.native_requirements {
+            match &req.signature {
+                NativeSignature::Ground { params, ret } => {
+                    if let Some(e) = natives.entries.get(&req.api_id) {
+                        if e.params != *params || e.ret != *ret || e.availability != req.availability {
+                            return Err(Diagnostic::new(
+                                DiagKind::Native,
+                                format!("native API `{}` is registered with an incompatible contract", req.api_id),
+                                None,
+                            ));
+                        }
+                    }
+                    for t in params.iter().chain(std::iter::once(ret)) {
+                        for id in crate::host::native_signature_types(t)
+                            .map_err(|message| Diagnostic::new(DiagKind::Native, message, None))?
+                        {
+                            if !natives.types.contains_key(&*id) {
+                                return Err(Diagnostic::new(
+                                    DiagKind::Native,
+                                    format!("native type `{}` used by `{}` is not registered", id, req.api_id),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
+                NativeSignature::Scheme { opaque_types, .. } => {
+                    if natives.entries.contains_key(&req.api_id) {
                         return Err(Diagnostic::new(
                             DiagKind::Native,
-                            format!("native type `{}` used by `{}` is not registered", id, req.api_id),
+                            format!("native API `{}` is registered with an incompatible contract", req.api_id),
                             None,
                         ));
+                    }
+                    for id in opaque_types {
+                        if !natives.types.contains_key(&**id) {
+                            return Err(Diagnostic::new(
+                                DiagKind::Native,
+                                format!("native type `{}` used by `{}` is not registered", id, req.api_id),
+                                None,
+                            ));
+                        }
                     }
                 }
             }

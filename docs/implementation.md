@@ -54,10 +54,11 @@ makes them statically available (spec §5).
 | Static evaluation, syntactic stage rule, effect checking | Implemented and tested |
 | Pattern macros with hygiene and budgets | Implemented and tested |
 | Deterministic math, hash | Implemented and tested (bits pinned) |
+| Polymorphic native declarations (`[Native {name a} T "id" A]`): result-ground restriction, host boundary checks, implementation-only registration | Implemented and tested (`tests/polymorphic_natives.rs`, Python `test_polymorphic_natives.py`) |
 | CLI (`lamlet FILE`, `build`, `check`/`eval`/`call`/`batch`, extensions) | Implemented and tested |
 | Benchmarks (`crates/lamlet/benches/embed.rs`, `cargo bench -p lamlet --bench embed`) | Implemented; CI gates linear scaling and instruction counts |
-| Python bindings (`crates/lamlet-python`) | Implemented and tested on CPython 3.11+ (`abi3`); no Python natives yet |
-| Procedural macros, portable artifacts, multiple diagnostics, mutual recursion (of functions or types), abstract types, recursive types in native signatures | Not implemented |
+| Python bindings (`crates/lamlet-python`) | Implemented and tested on CPython 3.11+ (`abi3`), including native implementations, contracts, and compile inputs |
+| Procedural macros, portable artifacts, multiple diagnostics, mutual recursion (of functions or types), abstract types, recursive types in native signatures, result-polymorphic or constrained native type parameters | Not implemented |
 
 ## Tests
 
@@ -68,6 +69,7 @@ makes them statically available (spec §5).
 | `tests/fixtures/*.lam` (96) | Documents whose prose states `expect:` / `expect-error:` lines; run by `crates/lamlet/tests/fixtures.rs` |
 | `crates/lamlet/tests/embed.rs` (17) | The embedding surface (`lamlet::embed`) through synthetic hosts: rendering, positions in host files, typed calls, `Data` round trips over every fixture |
 | `crates/lamlet/tests/natives.rs` (8) | Natives from Rust types, generated declarations, typed opaque handles, native errors, capabilities |
+| `crates/lamlet/tests/polymorphic_natives.rs` | Type-parameter heads, result-ground rejection, boundary instantiation restrictions, native contracts, implementation-only registration |
 | `crates/lamlet/tests/limits.rs` (7) | Hostile inputs: exponentially deep and large types, computed types, recursive types, deep host data, caught panics |
 | `crates/lamlet/tests/fuzz.rs` (1) | Mutated fixtures through every entry point; no input may panic (`LAMLET_FUZZ_ITERS` for longer runs) |
 | `crates/lamlet/examples/host_*.rs` | Four example hosts from `docs/embedding.md`; they assert their output and run in CI |

@@ -277,8 +277,8 @@ impl Vm {
             }
             _ => {}
         }
-        if args.len() != n.params.len() {
-            return Err(self.rt(format!("native `{}` expects {} arguments, got {}", n.name, n.params.len(), args.len())));
+        if args.len() != n.arity {
+            return Err(self.rt(format!("native `{}` expects {} arguments, got {}", n.name, n.arity, args.len())));
         }
         let natives = self.natives.clone();
         let implementation = match natives.implementation(&n.api_id) {
@@ -294,7 +294,8 @@ impl Vm {
                 return Err(self.error(DiagKind::Native, format!("native `{}` requires capability {:?}, which the host context does not grant", n.api_id, cap)));
             }
         }
-        for (a, t) in args.iter().zip(&n.params) {
+        for (a, check) in args.iter().zip(&n.param_checks) {
+            let Some(t) = check else { continue };
             if !conforms(a, t) {
                 return Err(self.error(DiagKind::Native, format!("argument to native `{}` does not conform to {}", n.api_id, t)));
             }

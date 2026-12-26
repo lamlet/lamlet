@@ -5,7 +5,7 @@
 //! variables on function types. See `docs/spec.md` §4.
 
 use crate::source::Span;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -166,6 +166,23 @@ impl TypeDesc {
             TypeDesc::Param(id, n) => Some((*id, n.clone())),
             _ => self.children().into_iter().find_map(|t| t.first_param()),
         }
+    }
+
+    /// Every placeholder (`Param`) in the type, with duplicates removed.
+    pub fn params(&self) -> Vec<(u64, Rc<str>)> {
+        let mut out: Vec<(u64, Rc<str>)> = Vec::new();
+        let mut work = vec![self];
+        while let Some(t) = work.pop() {
+            match t {
+                TypeDesc::Param(id, n) => {
+                    if !out.iter().any(|(existing, _)| *existing == *id) {
+                        out.push((*id, n.clone()));
+                    }
+                }
+                _ => work.extend(t.children()),
+            }
+        }
+        out
     }
 
     /// Rebuild the type bottom-up, replacing the leaves `f` maps (it is not applied inside recursive types'
@@ -399,6 +416,9 @@ pub struct Cons {
     pub eq: bool,
     pub ord: bool,
     pub scalar: bool,
+    /// A polymorphic native's variable: it may only instantiate to values the host boundary can marshal
+    /// (no functions, recursive types, or unregistered opaque types). Hidden from printed constraints.
+    pub native: bool,
     /// Record fields the type must have (from `.l`/`.l=`).
     pub fields: Vec<(Rc<str>, Ty)>,
     /// Variant alternatives the type must have (from `#l`).
@@ -411,7 +431,15 @@ pub struct Cons {
 
 impl Cons {
     fn is_empty(&self) -> bool {
-        !self.num && !self.eq && !self.ord && !self.scalar && self.fields.is_empty() && self.alts.is_empty() && self.cases.is_empty() && self.handles.is_empty()
+        !self.num
+            && !self.eq
+            && !self.ord
+            && !self.scalar
+            && !self.native
+            && self.fields.is_empty()
+            && self.alts.is_empty()
+            && self.cases.is_empty()
+            && self.handles.is_empty()
     }
 }
 
@@ -452,6 +480,12 @@ pub const GENERIC_LEVEL: u32 = 1_000_000;
 pub struct TypeCtx {
     vars: Vec<VarSlot>,
     evars: Vec<EvarSlot>,
+    /// Registered native type ids, when the checker is attached to a native registry. Native-constrained
+    /// variables may only instantiate to registered opaque types.
+    native_types: Option<HashSet<Rc<str>>>,
+    /// Opaque types encountered while checking a native-constrained variable. The compiled program records
+    /// these so a receiver can require their registration at link time.
+    native_opaque_uses: BTreeSet<Rc<str>>,
 }
 
 pub type TResult<T> = Result<T, String>;
@@ -462,6 +496,24 @@ fn sorted<T>(mut v: Vec<(Rc<str>, T)>) -> Vec<(Rc<str>, T)> {
 }
 
 impl TypeCtx {
+    /// Record the opaque type ids the native boundary may marshal.
+    pub(crate) fn set_native_types(&mut self, types: impl IntoIterator<Item = Rc<str>>) {
+        self.native_types = Some(types.into_iter().collect());
+    }
+
+    /// The opaque type ids reached through native-constrained variables during this check.
+    pub(crate) fn native_opaque_uses(&self) -> Vec<Rc<str>> {
+        self.native_opaque_uses.iter().cloned().collect()
+    }
+
+    pub(crate) fn take_native_opaque_uses(&mut self) -> BTreeSet<Rc<str>> {
+        std::mem::take(&mut self.native_opaque_uses)
+    }
+
+    pub(crate) fn extend_native_opaque_uses(&mut self, uses: impl IntoIterator<Item = Rc<str>>) {
+        self.native_opaque_uses.extend(uses);
+    }
+
     pub fn fresh(&mut self, level: u32) -> Ty {
         self.fresh_with(level, Cons::default())
     }
@@ -564,13 +616,21 @@ impl TypeCtx {
     pub fn from_desc(&mut self, d: &TypeDesc, level: u32) -> Ty {
         let effs: Vec<u32> = (0..d.eff_slots()).map(|_| self.fresh_eff(level, 0)).collect();
         let mut next = 0;
-        Self::from_desc_with(d, &[], &effs, &mut next)
+        Self::from_desc_with(d, &[], &effs, &mut next, None)
+    }
+
+    /// Convert a descriptor whose `Param(id)` placeholders are replaced by the given inference variables.
+    /// Used to lower a declared native scheme, where those placeholders are bound as scheme variables.
+    pub(crate) fn convert_desc_with_params(&mut self, d: &TypeDesc, level: u32, params: &HashMap<u64, Ty>) -> Ty {
+        let effs: Vec<u32> = (0..d.eff_slots()).map(|_| self.fresh_eff(level, 0)).collect();
+        let mut next = 0;
+        Self::from_desc_with(d, &[], &effs, &mut next, Some(params))
     }
 
     /// Convert a descriptor, replacing `Bound(i)` by `subst[i]` and taking effect variables from `effs` in a
     /// fixed traversal order (each function type takes one before its parts; each recursive type takes its
     /// definition's before its arguments).
-    fn from_desc_with(d: &TypeDesc, subst: &[Ty], effs: &[u32], next: &mut usize) -> Ty {
+    fn from_desc_with(d: &TypeDesc, subst: &[Ty], effs: &[u32], next: &mut usize, params: Option<&HashMap<u64, Ty>>) -> Ty {
         let take = |n: usize, next: &mut usize| {
             let out = effs[*next..*next + n].to_vec();
             *next += n;
@@ -584,22 +644,25 @@ impl TypeCtx {
             TypeDesc::String => STRING,
             TypeDesc::Type => TYPE,
             TypeDesc::Data => DATA,
-            TypeDesc::List(t) => list(Self::from_desc_with(t, subst, effs, next)),
+            TypeDesc::List(t) => list(Self::from_desc_with(t, subst, effs, next, params)),
             TypeDesc::Func(args, r) => {
                 let eff = take(1, next)[0];
-                let params = args.iter().map(|a| Self::from_desc_with(a, subst, effs, next)).collect();
-                let ret = Self::from_desc_with(r, subst, effs, next);
-                Ty::Fn(Box::new(FnTy { params, ret, eff }))
+                let args = args.iter().map(|a| Self::from_desc_with(a, subst, effs, next, params)).collect();
+                let ret = Self::from_desc_with(r, subst, effs, next, params);
+                Ty::Fn(Box::new(FnTy { params: args, ret, eff }))
             }
-            TypeDesc::Record(fs) => Ty::Record(fs.iter().map(|(n, t)| (n.clone(), Self::from_desc_with(t, subst, effs, next))).collect()),
-            TypeDesc::Variant(fs) => Ty::Variant(fs.iter().map(|(n, t)| (n.clone(), Self::from_desc_with(t, subst, effs, next))).collect()),
+            TypeDesc::Record(fs) => Ty::Record(fs.iter().map(|(n, t)| (n.clone(), Self::from_desc_with(t, subst, effs, next, params))).collect()),
+            TypeDesc::Variant(fs) => Ty::Variant(fs.iter().map(|(n, t)| (n.clone(), Self::from_desc_with(t, subst, effs, next, params))).collect()),
             TypeDesc::Opaque(id) => Ty::Opaque(id.clone()),
             TypeDesc::Mu(def, args) => {
                 let own = take(def.effs, next);
-                Ty::Mu(def.clone(), args.iter().map(|a| Self::from_desc_with(a, subst, effs, next)).collect(), own)
+                Ty::Mu(def.clone(), args.iter().map(|a| Self::from_desc_with(a, subst, effs, next, params)).collect(), own)
             }
             TypeDesc::Bound(i) => subst.get(*i as usize).cloned().expect("a Bound index within its recursive type"),
-            TypeDesc::Param(..) => unreachable!("type placeholders are rejected before conversion"),
+            TypeDesc::Param(id, _) => params
+                .and_then(|m| m.get(id))
+                .cloned()
+                .unwrap_or_else(|| panic!("type placeholder {} has no inference variable", id)),
         }
     }
 
@@ -608,7 +671,7 @@ impl TypeCtx {
         let mut subst = vec![Ty::Mu(def.clone(), args.to_vec(), effs.to_vec())];
         subst.extend(args.iter().cloned());
         let mut next = 0;
-        let t = Self::from_desc_with(&def.body, &subst, effs, &mut next);
+        let t = Self::from_desc_with(&def.body, &subst, effs, &mut next, None);
         debug_assert_eq!(next, def.effs);
         t
     }
@@ -688,6 +751,7 @@ impl TypeCtx {
                     eq: cons.eq,
                     ord: cons.ord,
                     scalar: cons.scalar,
+                    native: cons.native,
                     fields: cons.fields.iter().map(|(n, t)| (n.clone(), self.inst(t, gen, level, m))).collect(),
                     alts: cons.alts.iter().map(|(n, t)| (n.clone(), self.inst(t, gen, level, m))).collect(),
                     cases: cons.cases.iter().map(|c| self.inst_case(c, gen, level, m)).collect(),
@@ -900,12 +964,14 @@ impl TypeCtx {
             }
         }
         let mut pending = Vec::new();
-        {
+        let incoming_native = c.native;
+        let (native_now, handles_conflict) = {
             let slot = &mut self.vars[v as usize];
             slot.cons.num |= c.num;
             slot.cons.eq |= c.eq;
             slot.cons.ord |= c.ord;
             slot.cons.scalar |= c.scalar;
+            slot.cons.native |= incoming_native;
             for (n, t) in c.fields {
                 match slot.cons.fields.iter().find(|f| f.0 == n) {
                     Some((_, existing)) => pending.push((existing.clone(), t)),
@@ -923,9 +989,16 @@ impl TypeCtx {
             if !slot.cons.fields.is_empty() && !slot.cons.alts.is_empty() {
                 return Err("a type cannot be both a record (it has fields) and a variant (it has alternatives)".into());
             }
+            (slot.cons.native, slot.cons.native && !slot.cons.handles.is_empty())
+        };
+        if handles_conflict {
+            return Err("a handler record (a record of functions) cannot be passed through a native".into());
         }
         for (a, b) in pending {
             self.unify(&a, &b)?;
+        }
+        if native_now {
+            self.require_native_repr(&Ty::Var(v))?;
         }
         Ok(())
     }
@@ -938,6 +1011,9 @@ impl TypeCtx {
         let t = self.resolve(t);
         if let Ty::Var(v) = t {
             return self.add_cons(v, c);
+        }
+        if c.native {
+            self.require_native_repr(&t)?;
         }
         let shown = || self.show(&t);
         if c.num && !matches!(t, Ty::Prim(Prim::Int) | Ty::Prim(Prim::Float)) {
@@ -1040,6 +1116,49 @@ impl TypeCtx {
                     self.unify(&case.other, &Ty::Variant(alts)).map_err(|m| format!("the handlers do not cover exactly the matched alternatives: {}", m))?;
                 }
                 _ => return Err(format!("the handlers of a match must be a record of functions, not `{}`", self.show(&t))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce the native boundary for a polymorphic variable: it may only instantiate to values the host
+    /// can receive, so no functions, recursive types, handler records, or unregistered opaque types. Any
+    /// unresolved variables reachable from the type are constrained the same way.
+    fn require_native_repr(&mut self, t: &Ty) -> TResult<()> {
+        let mut work = vec![t.clone()];
+        let mut seen = HashSet::new();
+        while let Some(cur) = work.pop() {
+            match self.resolve(&cur) {
+                Ty::Var(v) => {
+                    if !seen.insert(v) {
+                        continue;
+                    }
+                    let (fields, alts, handles) = {
+                        let slot = &mut self.vars[v as usize];
+                        slot.cons.native = true;
+                        (slot.cons.fields.clone(), slot.cons.alts.clone(), slot.cons.handles.clone())
+                    };
+                    if !handles.is_empty() {
+                        return Err("a handler record (a record of functions) cannot be passed through a native".into());
+                    }
+                    work.extend(fields.into_iter().map(|(_, t)| t));
+                    work.extend(alts.into_iter().map(|(_, t)| t));
+                }
+                Ty::Prim(_) => {}
+                Ty::List(x) => work.push(*x),
+                Ty::Fn(_) => {
+                    return Err("function-typed native arguments/results (callbacks) are not supported in v1".into())
+                }
+                Ty::Record(fs) | Ty::Variant(fs) => work.extend(fs.into_iter().map(|(_, t)| t)),
+                Ty::Opaque(id) => {
+                    self.native_opaque_uses.insert(id.clone());
+                    if let Some(types) = &self.native_types {
+                        if !types.contains(&id) {
+                            return Err(format!("native type {:?} is not registered", id));
+                        }
+                    }
+                }
+                Ty::Mu(..) => return Err("recursive types in native arguments/results are not supported in v1".into()),
             }
         }
         Ok(())

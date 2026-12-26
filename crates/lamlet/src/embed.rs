@@ -319,6 +319,7 @@ impl Engine {
                     n_globals: program.n_globals,
                     package_inits: program.package_inits.clone(),
                     native_requirements: program.native_requirements.clone(),
+                    native_opaque_types: program.native_opaque_types.clone(),
                     fingerprint,
                 });
             }

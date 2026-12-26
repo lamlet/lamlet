@@ -13,7 +13,8 @@ use crate::syntax::{self, Availability, Decl, Expr, ImportKind, Item};
 use crate::types::*;
 use crate::value::{LabelFn, NativeFn, Value};
 use crate::vm::{Limits, Vm};
-use std::collections::{BTreeMap, HashMap};
+use crate::{NativeRequirement, NativeSignature};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -92,9 +93,6 @@ pub struct RegionInfo {
     pub doc: Option<String>,
 }
 
-/// What a program requires of a native: its parameter types, result type, and availability.
-pub type NativeContract = (Vec<TypeDesc>, TypeDesc, Availability);
-
 pub struct Session {
     pub tcx: TypeCtx,
     pub sources: SourceMap,
@@ -108,7 +106,7 @@ pub struct Session {
     loading: Vec<String>,
     pub n_globals: u32,
     pub package_inits: Vec<(String, Rc<Code>)>,
-    pub native_requirements: BTreeMap<String, NativeContract>,
+    pub native_requirements: BTreeMap<String, NativeRequirement>,
     pub dependencies: Vec<(String, String, u64)>,
     next_def: u64,
     next_local: u32,
@@ -129,7 +127,8 @@ pub struct Session {
 struct Preloaded {
     dependency: (String, String, u64),
     init: Option<(String, Rc<Code>)>,
-    requirements: Vec<(String, NativeContract)>,
+    requirements: Vec<NativeRequirement>,
+    opaque_types: BTreeSet<Rc<str>>,
 }
 
 type CheckResult<T> = DResult<T>;
@@ -149,8 +148,10 @@ impl Session {
     ) -> Session {
         let mut static_vm = Vm::new(Stage::Static, natives.clone(), static_limits);
         static_vm.context = static_context;
+        let mut tcx = TypeCtx::default();
+        tcx.set_native_types(natives.types.keys().map(|id| Rc::from(id.as_str())));
         Session {
-            tcx: TypeCtx::default(),
+            tcx,
             sources: SourceMap::default(),
             resolver,
             static_vm,
@@ -198,8 +199,9 @@ impl Session {
         if !s.package_inits.is_empty() {
             return None;
         }
-        let requirements = std::mem::take(&mut s.native_requirements).into_iter().collect();
-        s.preloaded.insert("std".into(), Preloaded { dependency, init, requirements });
+        let requirements = std::mem::take(&mut s.native_requirements).into_values().collect();
+        let opaque_types = s.tcx.take_native_opaque_uses();
+        s.preloaded.insert("std".into(), Preloaded { dependency, init, requirements, opaque_types });
         Some(s)
     }
 
@@ -322,9 +324,10 @@ impl Session {
             if let Some(pre) = self.preloaded.remove(name) {
                 self.dependencies.push(pre.dependency);
                 self.package_inits.extend(pre.init);
-                for (api_id, contract) in pre.requirements {
-                    self.add_native_requirement(&api_id, contract, span)?;
+                for requirement in pre.requirements {
+                    self.add_native_requirement(requirement, span)?;
                 }
+                self.tcx.extend_native_opaque_uses(pre.opaque_types);
             }
             return Ok(p);
         }
@@ -383,17 +386,17 @@ impl Session {
         Ok(info)
     }
 
-    fn add_native_requirement(&mut self, api_id: &str, contract: NativeContract, span: Span) -> CheckResult<()> {
-        if let Some(existing) = self.native_requirements.get(api_id) {
-            if existing != &contract {
+    fn add_native_requirement(&mut self, requirement: NativeRequirement, span: Span) -> CheckResult<()> {
+        if let Some(existing) = self.native_requirements.get(&requirement.api_id) {
+            if existing.signature != requirement.signature || existing.availability != requirement.availability {
                 return Err(derr(
                     DiagKind::Native,
-                    format!("native API `{}` is declared with two different contracts", api_id),
+                    format!("native API `{}` is declared with two different contracts", requirement.api_id),
                     span,
                 ));
             }
         }
-        self.native_requirements.insert(api_id.to_string(), contract);
+        self.native_requirements.insert(requirement.api_id.clone(), requirement);
         Ok(())
     }
 }
@@ -745,77 +748,155 @@ impl<'s> Checker<'s> {
                 }
                 Ok(DeclOut::Done)
             }
-            Decl::Native { name, name_span, ty, api_id, availability, span, .. } => {
-                let desc = self.static_type(ty)?;
-                let (params, ret) = match desc {
-                    TypeDesc::Func(p, r) => (p, (*r).clone()),
-                    other => {
-                        return Err(derr(DiagKind::Native, format!("a Native declaration needs a function type, not {}", other), ty.span()))
-                    }
-                };
-                for t in params.iter().chain(std::iter::once(&ret)) {
-                    crate::host::native_signature_types(t).map_err(|message| derr(DiagKind::Native, message, ty.span()))?;
-                }
-                let contract = (params.clone(), ret.clone(), *availability);
-                if let Some(e) = self.s.natives.entries.get(api_id) {
-                    if e.params != params || e.ret != ret {
-                        return Err(derr(
-                            DiagKind::Native,
-                            format!(
-                                "native `{}` is registered as {} but declared as {}",
-                                api_id,
-                                TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
-                                TypeDesc::Func(params.clone(), Rc::new(ret.clone()))
-                            ),
-                            *span,
-                        ));
-                    }
-                    if e.availability != *availability {
-                        return Err(derr(
-                            DiagKind::Native,
-                            format!(
-                                "native `{}` is registered as {}; a declaration cannot change it to {}",
-                                api_id,
-                                e.availability.as_str(),
-                                availability.as_str()
-                            ),
-                            *span,
-                        ));
-                    }
-                }
-                if self.s.require_linked && !self.s.natives.has_implementation(api_id) {
-                    let message = if self.s.natives.entries.contains_key(api_id) {
-                        format!("native `{}` has no linked implementation", api_id)
-                    } else {
-                        format!("native API `{}` is not registered", api_id)
-                    };
-                    return Err(derr(DiagKind::Native, message, *span));
-                }
-                self.s.add_native_requirement(api_id, contract, *span)?;
+            Decl::Native { name, name_span, type_params, ty, api_id, availability, span, .. } => {
                 let atoms = match availability {
                     Availability::Pure => 0,
                     Availability::Static => EFF_STATIC,
                     Availability::Runtime => EFF_RUNTIME,
                 };
-                let fdesc = TypeDesc::Func(params.clone(), Rc::new(ret.clone()));
-                let t = self.s.tcx.from_desc(&fdesc, GENERIC_LEVEL);
-                if let Ty::Fn(f) = &t {
-                    self.s.tcx.eff_add(f.eff, atoms);
+                if type_params.is_empty() {
+                    let desc = self.static_type(ty)?;
+                    let (params, ret) = match desc {
+                        TypeDesc::Func(p, r) => (p, (*r).clone()),
+                        other => {
+                            return Err(derr(DiagKind::Native, format!("a Native declaration needs a function type, not {}", other), ty.span()))
+                        }
+                    };
+                    for t in params.iter().chain(std::iter::once(&ret)) {
+                        crate::host::native_signature_types(t).map_err(|message| derr(DiagKind::Native, message, ty.span()))?;
+                    }
+                    let fdesc = TypeDesc::Func(params.clone(), Rc::new(ret.clone()));
+                    let t = self.s.tcx.from_desc(&fdesc, GENERIC_LEVEL);
+                    if let Ty::Fn(f) = &t {
+                        self.s.tcx.eff_add(f.eff, atoms);
+                    }
+                    let arity = params.len();
+                    let param_checks = params.iter().map(|p| Some(p.clone())).collect();
+                    self.finish_native(
+                        name,
+                        *name_span,
+                        api_id,
+                        *availability,
+                        *span,
+                        NativeSignature::Ground { params, ret: ret.clone() },
+                        t,
+                        arity,
+                        param_checks,
+                        ret,
+                        top,
+                    )
+                } else {
+                    let shown = syntax::base_name(name).to_string();
+                    let mut seen: Vec<&str> = vec![name];
+                    for (p, ps) in type_params {
+                        if seen.contains(&p.as_str()) {
+                            return Err(derr(
+                                DiagKind::Name,
+                                format!("`{}` is named twice in the head of native `{}`", syntax::base_name(p), shown),
+                                *ps,
+                            ));
+                        }
+                        seen.push(p);
+                    }
+                    let ids: Vec<u64> = type_params.iter().map(|_| self.s.fresh_def()).collect();
+                    let mut scope = HashMap::new();
+                    for ((p, _), id) in type_params.iter().zip(&ids) {
+                        let pname = syntax::base_name(p).to_string();
+                        let value = Value::Type(Rc::new(TypeDesc::Param(*id, Rc::from(pname.as_str()))));
+                        let def = self.s.fresh_def();
+                        let origin: Rc<str> = Rc::from(format!("type parameter `{}` of native `{}`", pname, shown));
+                        scope.insert(p.clone(), Binding::Value { def, scheme: Scheme::mono(TYPE), access: Access::Const(value), origin });
+                    }
+                    self.scopes.push(scope);
+                    let evaluated = self.static_type_with_params(ty);
+                    self.scopes.pop();
+                    let desc = evaluated?;
+                    let mentioned = desc.params();
+                    let (params, ret) = match &desc {
+                        TypeDesc::Func(params, ret) => (params.clone(), (**ret).clone()),
+                        other => {
+                            return Err(derr(
+                                DiagKind::Native,
+                                format!("a Native declaration needs a function type, not {}", other),
+                                ty.span(),
+                            ))
+                        }
+                    };
+                    if let Some((_, pname)) = mentioned.iter().find(|(id, _)| !ids.contains(id)) {
+                        return Err(derr(
+                            DiagKind::Type,
+                            format!(
+                                "`{}` is a type parameter of an enclosing declaration and cannot be used in a native signature",
+                                pname
+                            ),
+                            ty.span(),
+                        ));
+                    }
+                    let used: Vec<u64> = mentioned.iter().map(|(id, _)| *id).collect();
+                    for ((p, ps), id) in type_params.iter().zip(&ids) {
+                        if !used.contains(id) {
+                            return Err(derr(
+                                DiagKind::Type,
+                                format!(
+                                    "type parameter `{}` of native `{}` is not used in its signature",
+                                    syntax::base_name(p),
+                                    shown
+                                ),
+                                *ps,
+                            ));
+                        }
+                    }
+                    if let Some((_, pname)) = ret.first_param() {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "a native result type may not contain the type parameter `{}` (result-polymorphic native declarations are not supported)",
+                                pname
+                            ),
+                            ty.span(),
+                        ));
+                    }
+                    let mut opaque_types = Vec::new();
+                    for t in params.iter().chain(std::iter::once(&ret)) {
+                        opaque_types.extend(
+                            crate::host::native_scheme_signature_types(t)
+                                .map_err(|message| derr(DiagKind::Native, message, ty.span()))?,
+                        );
+                    }
+                    opaque_types.sort();
+                    opaque_types.dedup();
+                    let mut vars = HashMap::new();
+                    for id in &ids {
+                        let v = self.s.tcx.fresh_with(GENERIC_LEVEL, Cons { native: true, ..Cons::default() });
+                        vars.insert(*id, v);
+                    }
+                    let fdesc = TypeDesc::Func(params.clone(), Rc::new(ret.clone()));
+                    let t = self.s.tcx.convert_desc_with_params(&fdesc, GENERIC_LEVEL, &vars);
+                    if let Ty::Fn(f) = &t {
+                        self.s.tcx.eff_add(f.eff, atoms);
+                    }
+                    let scheme = crate::contract::TypeScheme::from_ty(
+                        &self.s.tcx,
+                        &self.s.sources,
+                        &t,
+                        &mut crate::contract::MuConverter::new(),
+                    );
+                    let arity = params.len();
+                    let param_checks = params.iter().map(|p| if p.has_param() { None } else { Some(p.clone()) }).collect();
+                    self.finish_native(
+                        name,
+                        *name_span,
+                        api_id,
+                        *availability,
+                        *span,
+                        NativeSignature::Scheme { scheme, arity, opaque_types },
+                        t,
+                        arity,
+                        param_checks,
+                        ret,
+                        top,
+                    )
                 }
-                let v = Value::Native(Rc::new(NativeFn {
-                    name: name.clone(),
-                    api_id: api_id.clone(),
-                    params,
-                    ret,
-                    availability: *availability,
-                }));
-                let def = self.s.fresh_def();
-                let origin = Rc::from(format!("native `{}` declared at {}", api_id, self.s.sources.location(*span)));
-                self.bind(name, Binding::Value { def, scheme: Scheme { ty: t, level: 0 }, access: Access::Const(v), origin }, *name_span)?;
-                if top {
-                    self.own.push(name.clone());
-                }
-                Ok(DeclOut::Done)
             }
             Decl::NativeType { name, name_span, type_id, span, .. } => {
                 if self.s.require_linked && !self.s.natives.types.contains_key(type_id) {
@@ -848,6 +929,89 @@ impl<'s> Checker<'s> {
                 Ok(DeclOut::Done)
             }
         }
+    }
+
+    /// Finish a native declaration after its signature has been checked and lowered: reconcile registry
+    /// metadata, record the program requirement, and bind the native value.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_native(
+        &mut self,
+        name: &str,
+        name_span: Span,
+        api_id: &str,
+        availability: Availability,
+        span: Span,
+        signature: NativeSignature,
+        scheme_ty: Ty,
+        arity: usize,
+        param_checks: Vec<Option<TypeDesc>>,
+        ret: TypeDesc,
+        top: bool,
+    ) -> CheckResult<DeclOut> {
+        if let Some(e) = self.s.natives.entries.get(api_id) {
+            match &signature {
+                NativeSignature::Ground { params, ret: sig_ret } => {
+                    if e.params != *params || e.ret != *sig_ret {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "native `{}` is registered as {} but declared as {}",
+                                api_id,
+                                TypeDesc::Func(e.params.clone(), Rc::new(e.ret.clone())),
+                                TypeDesc::Func(params.clone(), Rc::new(sig_ret.clone()))
+                            ),
+                            span,
+                        ));
+                    }
+                    if e.availability != availability {
+                        return Err(derr(
+                            DiagKind::Native,
+                            format!(
+                                "native `{}` is registered as {}; a declaration cannot change it to {}",
+                                api_id,
+                                e.availability.as_str(),
+                                availability.as_str()
+                            ),
+                            span,
+                        ));
+                    }
+                }
+                NativeSignature::Scheme { .. } => {
+                    return Err(derr(
+                        DiagKind::Native,
+                        format!(
+                            "native `{}` is registered with a monomorphic contract and cannot be declared polymorphic; register only an implementation for it",
+                            api_id
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+        if self.s.require_linked && !self.s.natives.has_implementation(api_id) {
+            let message = if self.s.natives.entries.contains_key(api_id) {
+                format!("native `{}` has no linked implementation", api_id)
+            } else {
+                format!("native API `{}` is not registered", api_id)
+            };
+            return Err(derr(DiagKind::Native, message, span));
+        }
+        self.s.add_native_requirement(NativeRequirement { api_id: api_id.to_string(), availability, signature }, span)?;
+        let v = Value::Native(Rc::new(NativeFn {
+            name: name.to_string(),
+            api_id: api_id.to_string(),
+            arity,
+            param_checks,
+            ret,
+            availability,
+        }));
+        let def = self.s.fresh_def();
+        let origin = Rc::from(format!("native `{}` declared at {}", api_id, self.s.sources.location(span)));
+        self.bind(name, Binding::Value { def, scheme: Scheme { ty: scheme_ty, level: 0 }, access: Access::Const(v), origin }, name_span)?;
+        if top {
+            self.own.push(name.to_string());
+        }
+        Ok(DeclOut::Done)
     }
 
     /// `[Type {name params...} roll unroll body]`: an iso-recursive type (spec §4.4). The body is a static Type
