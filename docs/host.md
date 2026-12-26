@@ -32,3 +32,17 @@ These rules apply to every host:
   - functions are opaque, and the host calls them with `Instance::call`
 - **Types** of static bindings are available as `TypeDesc` (`StaticBinding::ty_desc`), so a host can check that
   a document defines what it expects before calling it.
+
+## 3. Inferred host contracts
+
+A checked document can describe the structural requirements of its own top-level bindings. These contracts are
+derived from the same field, alternative, and primitive constraints the type checker infers; they are not
+`TypeDesc`s and may contain constrained variables. They let a host inspect what a template expects, validate a
+candidate value before invoking it, and report the failing path and, for requirements carried by inferred
+variables, the source location of the requirement.
+
+A contract is a preflight for host-supplied data, not a replacement for the checker. It verifies required
+fields, alternatives, and constraints; it does not reconstruct complete ground types from erased runtime
+values or prove that two occurrences of one variable have the same concrete type. Values that pass a contract
+still cross typed host/native boundaries as before. The Rust and Python APIs and the exact validation scope are
+in [embedding.md](embedding.md) and [python.md](python.md).

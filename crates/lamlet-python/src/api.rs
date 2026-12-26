@@ -3,12 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use lamlet::embed::{self, SourceFile, Value};
+use lamlet::embed::{self, ContractType, HostContract, SourceFile, Value};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
-use crate::error::{check_error, lamlet_error, registry_error, thread_error};
+use crate::error::{check_error, contract_validation_error, lamlet_error, registry_error, thread_error};
 use crate::limits::PyLimits;
 use crate::native::ExceptionFrame;
 use crate::thread::{AccessError, ThreadBound, WrongThread};
@@ -444,6 +444,80 @@ impl PyDocument {
                 instance,
             }),
         })
+    }
+
+    /// The inferred contract of one of the document's own top-level bindings.
+    fn contract(&self, py: Python<'_>, name: &str) -> PyResult<PyContract> {
+        let core = thread(py, self.core.borrow())?;
+        let contract = core
+            .doc
+            .contract(name)
+            .map_err(|error| lamlet_error(py, error))?;
+        Ok(PyContract { contract })
+    }
+
+    /// The inferred contracts of the document's own top-level bindings, sorted by name.
+    fn contracts(&self, py: Python<'_>) -> PyResult<Vec<PyContract>> {
+        let core = thread(py, self.core.borrow())?;
+        Ok(core
+            .doc
+            .contracts()
+            .into_iter()
+            .map(|contract| PyContract { contract })
+            .collect())
+    }
+}
+
+/// An inferred, inspectable host contract for a document binding.
+#[pyclass(name = "Contract", module = "lamlet", frozen)]
+pub(crate) struct PyContract {
+    contract: HostContract,
+}
+
+#[pymethods]
+impl PyContract {
+    #[getter]
+    fn name(&self) -> &str {
+        self.contract.name()
+    }
+
+    #[getter]
+    fn doc(&self) -> Option<&str> {
+        self.contract.doc()
+    }
+
+    /// The contract's type without the binding name.
+    #[getter]
+    fn signature(&self) -> String {
+        self.contract.scheme().to_string()
+    }
+
+    fn __str__(&self) -> String {
+        self.contract.to_string()
+    }
+
+    /// Validate a call's arguments, or one value for a non-function contract.
+    #[pyo3(signature = (*args))]
+    fn validate(&self, py: Python<'_>, args: Bound<'_, PyTuple>) -> PyResult<()> {
+        let mut budget = ConversionBudget::new();
+        let values = args
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| {
+                python_to_value(py, &arg, &format!("argument {}", index + 1), &mut budget)
+            })
+            .collect::<PyResult<Vec<Value>>>()?;
+        let result = if matches!(self.contract.scheme().ty(), ContractType::Fn { .. }) {
+            self.contract.validate_args(&values)
+        } else {
+            if values.len() != 1 {
+                return Err(PyTypeError::new_err(
+                    "a non-function contract validates exactly one value",
+                ));
+            }
+            self.contract.validate_value(&values[0])
+        };
+        result.map_err(|error| contract_validation_error(py, error))
     }
 }
 

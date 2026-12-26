@@ -35,6 +35,10 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+pub use crate::contract::{
+    CaseConstraint, Constraints, ContractMu, ContractType, ContractVar, ContractVarKind, Effect, HostContract, TypeScheme,
+    ValidationError,
+};
 pub use crate::host::{opaque, CompileInputs, NativeCtx, NativeEntry, NativeImplementation, NativeRegistry, TIME_INPUT};
 pub use crate::package::{Exports, MemoryResolver, PackageSource, Resolver};
 pub use crate::source::{DiagKind, Diagnostic, Location};
@@ -521,6 +525,21 @@ impl Document {
     /// The doc comment of a name in the document's scope (macros as `!name`).
     pub fn doc(&self, name: &str) -> Option<&str> {
         self.inner.docs.get(name).map(|s| s.as_str())
+    }
+
+    /// The inferred host contract of one of this document's own top-level value bindings.
+    ///
+    /// The contract is independent of the checker and can be rendered, inspected, and used to validate values
+    /// without an instance. Contracts describe structural requirements; they are not ground `TypeDesc`s.
+    pub fn contract(&self, name: &str) -> Result<HostContract, Error> {
+        self.inner.contracts.get(name).cloned().ok_or_else(|| {
+            Error::value(format!("the document has no contract for top-level binding `{}`", name))
+        })
+    }
+
+    /// Every inferred contract for this document's own top-level value bindings, sorted by name.
+    pub fn contracts(&self) -> Vec<HostContract> {
+        self.inner.contracts.values().cloned().collect()
     }
 
     /// Names and versions of the packages the document loaded, in load order.

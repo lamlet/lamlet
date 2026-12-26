@@ -14,6 +14,7 @@ pub mod builtins;
 pub mod bytecode;
 pub mod check;
 pub mod compile;
+pub mod contract;
 pub mod core;
 pub mod embed;
 pub mod format;
@@ -27,9 +28,11 @@ pub mod vm;
 
 use crate::bytecode::Code;
 use crate::check::{check_module, Access, Binding, ModuleMode, RegionInfo, Session};
+use crate::contract::{HostContract, MuConverter};
 use crate::source::{DiagKind, Diagnostic, Segment, SourceMap, Span};
 use crate::syntax::Availability;
 use crate::types::TypeDesc;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -108,6 +111,8 @@ pub struct Document {
     /// Docs of every documented name in the document's scope, including imported ones, keyed by the name as
     /// written in this document (macros as `!name`).
     pub docs: std::collections::BTreeMap<String, String>,
+    /// Inferred contracts for this document's own top-level value bindings, keyed by name.
+    pub contracts: BTreeMap<String, HostContract>,
 }
 
 /// A failed check/preparation.
@@ -241,6 +246,14 @@ fn check_in(mut s: Session, file: source::SourceFile) -> Result<Document, Failur
             docs.insert(n.clone(), d.clone());
         }
     }
+    let mut contracts = BTreeMap::new();
+    let mut mu = MuConverter::new();
+    for n in &out.own {
+        if let Some(Binding::Value { scheme, def, .. }) = out.scope.get(n) {
+            let scheme = crate::contract::TypeScheme::from_ty(&s.tcx, &s.sources, &scheme.ty, &mut mu);
+            contracts.insert(n.clone(), HostContract::new(n.clone(), scheme, s.docs.get(def).cloned()));
+        }
+    }
     let program = Program {
         entry,
         n_globals: s.n_globals as usize,
@@ -261,6 +274,7 @@ fn check_in(mut s: Session, file: source::SourceFile) -> Result<Document, Failur
         dependencies,
         static_bindings,
         docs,
+        contracts,
     })
 }
 

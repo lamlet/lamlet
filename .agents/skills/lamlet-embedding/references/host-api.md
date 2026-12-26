@@ -88,6 +88,12 @@ let data = Data::from_value(&value)?;                          // plain, Send + 
   `Widget`). `Opaque<T>` derefs to `&T`; `T`'s `Drop` runs when the last handle is gone.
 - **Build-time check.** `engine.check_interface(file)` checks declarations and native metadata without calling
   implementations. A `[% ...]` that calls a native fails it, because preparation needs the implementation.
+- **Inferred contracts.** `doc.contract("name")` / `doc.contracts()` return self-contained `HostContract`s for
+  the document's own top-level values. Display one with `println!("{contract}")`; validate with
+  `contract.validate(&value)` (one argument of a one-argument function, or a plain value),
+  `contract.validate_args(&[value, ...])`, or `contract.validate_value(&value)`. `ValidationError` has `path`,
+  `expected`, `received`, `message`, and `required_by`; contracts are `Send + Sync`. Validation is structural,
+  not a ground-type reconstruction, and does not validate function-typed arguments.
 
 ## Library internals (`crates/lamlet`, no dependencies)
 
