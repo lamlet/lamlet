@@ -1,7 +1,7 @@
 [workspace]
-members = ["crates/lamlet", "crates/lamlet-doc", "crates/lamlet-cli"]
-exclude = ["crates/lamlet-python"]
 resolver = "2"
+members = ["crates/lamlet", "crates/lamlet-cli", "crates/lamlet-doc", "crates/lamlet-lsp"]
+exclude = ["crates/lamlet-python"]
 
 [workspace.package]
 version = "0.4.4"
