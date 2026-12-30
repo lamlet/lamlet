@@ -1,23 +1,26 @@
 use crossbeam_channel::Sender;
+use lamlet::format::{format_document, Style};
 use lamlet::source::SourceFile;
 use lamlet::{NativeRegistry, Options, Prelude};
-use lsp_server::{ErrorCode, Message, Notification, Request, Response};
+use lsp_server::{ErrorCode, Message, Notification, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
     Notification as LspNotification, PublishDiagnostics,
 };
+use lsp_types::request::{Formatting, Request as _};
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    PublishDiagnosticsParams, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, Uri,
+    DocumentFormattingParams, OneOf, PublishDiagnosticsParams, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions, TextEdit, Uri,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::server::helper::diagnostics;
+use crate::server::helper::{all_doc, diagnostics};
 
 pub fn capabilities() -> ServerCapabilities {
     ServerCapabilities {
+        document_formatting_provider: Some(OneOf::Left(true)),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
             TextDocumentSyncOptions {
                 open_close: Some(true),
@@ -70,12 +73,57 @@ impl Server {
     }
 
     /// Give response to request
-    pub fn request(&mut self, request: Request) -> Response {
-        Response::new_err(
-            request.id,
-            ErrorCode::MethodNotFound as i32,
-            format!("`{}` is not supported", request.method),
-        )
+    pub fn request(&mut self, request: lsp_server::Request) -> Response {
+        match request.method.as_str() {
+            Formatting::METHOD => {
+                let Ok(param) =
+                    serde_json::from_value::<DocumentFormattingParams>(request.params.clone())
+                else {
+                    return Response::new_err(
+                        request.id,
+                        ErrorCode::InvalidParams as i32,
+                        format!(
+                            "Formatting request contains invalid formatting param. Body: {}",
+                            request.params
+                        ),
+                    );
+                };
+                let Some(doc) = self.documents.get(&param.text_document.uri) else {
+                    return Response::new_err(
+                        request.id,
+                        ErrorCode::InvalidRequest as i32,
+                        format!(
+                            "Formatting request on nonexistant file. Uri: {}",
+                            param.text_document.uri.as_str()
+                        ),
+                    );
+                };
+                let result = if let Ok(formatted) = format_document(
+                    &doc.text,
+                    Style {
+                        indent: param.options.tab_size as usize,
+                        ..Default::default()
+                    },
+                ) {
+                    if formatted == doc.text {
+                        None
+                    } else {
+                        Some(vec![TextEdit {
+                            range: all_doc(&doc.text),
+                            new_text: formatted,
+                        }])
+                    }
+                } else {
+                    None
+                };
+                Response::new_ok(request.id, result)
+            }
+            _ => Response::new_err(
+                request.id,
+                ErrorCode::MethodNotFound as i32,
+                format!("`{}` is not supported", request.method),
+            ),
+        }
     }
 
     /// Handle a incoming notification.
@@ -219,18 +267,28 @@ mod helper {
         }
     }
 
+    pub fn all_doc(text: &str) -> Range {
+        Range {
+            start: position(text, 0),
+            end: position(text, text.len()),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use crate::server::Server;
 
         use super::*;
         use lamlet::source::{DiagKind, Diagnostic as LamDiag, SourceFile, SourceMap};
-        use lsp_server::{Message, Notification};
+        use lsp_server::{ErrorCode, Message, Notification};
         use lsp_types::{
             notification::{
-                DidOpenTextDocument, Notification as LspNotification, PublishDiagnostics,
+                DidCloseTextDocument, DidOpenTextDocument, Notification as LspNotification,
+                PublishDiagnostics,
             },
-            DidOpenTextDocumentParams, PublishDiagnosticsParams, Uri,
+            request::{Formatting, Request as _},
+            DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
+            FormattingOptions, PublishDiagnosticsParams, TextDocumentIdentifier, TextEdit, Uri,
         };
         use std::rc::Rc;
 
@@ -393,6 +451,147 @@ mod helper {
             let published: PublishDiagnosticsParams =
                 note.extract(PublishDiagnostics::METHOD).unwrap();
             assert_eq!(published.diagnostics.len(), 1);
+        }
+
+        fn open_doc(server: &mut Server, uri: &Uri, version: i32, text: &str) {
+            server.notification(Notification::new(
+                DidOpenTextDocument::METHOD.into(),
+                DidOpenTextDocumentParams {
+                    text_document: lsp_types::TextDocumentItem::new(
+                        uri.clone(),
+                        "lamlet".into(),
+                        version,
+                        text.into(),
+                    ),
+                },
+            ));
+        }
+
+        fn format_req(id: i32, uri: &Uri, tab_size: u32) -> lsp_server::Request {
+            lsp_server::Request::new(
+                id.into(),
+                Formatting::METHOD.into(),
+                DocumentFormattingParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    options: FormattingOptions {
+                        tab_size,
+                        insert_spaces: true,
+                        ..Default::default()
+                    },
+                    work_done_progress_params: Default::default(),
+                },
+            )
+        }
+
+        #[test]
+        fn test_lsp_formatting_edits_and_utf16_range() {
+            let mut server = Server::new_dummy();
+            let uri: Uri = "file:///fmt.lam".parse().unwrap();
+            // Typecheck fails (`Int` vs `String`), yet `update` still stores the file and
+            // syntax-level formatting still works; trailing emoji checks UTF-16 `all_doc` end.
+            open_doc(&mut server, &uri, 1, "猫猫\n${+   1\n    \"鱼干\"} 😼");
+
+            let resp = server.request(format_req(1, &uri, 4));
+            let edits: Option<Vec<TextEdit>> =
+                serde_json::from_value(resp.response_result.unwrap()).unwrap();
+            assert_eq!(
+                edits,
+                Some(vec![TextEdit {
+                    range: Range::new(Position::new(0, 0), Position::new(2, 12)),
+                    new_text: "猫猫\n${+ 1 \"鱼干\"} 😼".into(),
+                }])
+            );
+        }
+
+        #[test]
+        fn test_lsp_formatting_respects_tab_size() {
+            let mut server = Server::new_dummy();
+            let uri: Uri = "file:///indent.lam".parse().unwrap();
+            let long = "$[# handler {^ {click} [# a {step1 click}] [# b {step2 a}] [# c {step3 b}] {+ {+ a b} {+ c 1000000000000}}}]\n";
+            open_doc(&mut server, &uri, 1, long);
+
+            let resp2 = server.request(format_req(1, &uri, 2));
+            let edits2: Vec<TextEdit> = serde_json::from_value::<Option<Vec<TextEdit>>>(
+                resp2.response_result.unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let lines2: Vec<&str> = edits2[0].new_text.lines().collect();
+            assert_eq!(lines2[0], "$[# handler {^ {click}");
+            assert_eq!(lines2[1], "  [# a {step1 click}]");
+
+            let resp4 = server.request(format_req(2, &uri, 4));
+            let edits4: Vec<TextEdit> = serde_json::from_value::<Option<Vec<TextEdit>>>(
+                resp4.response_result.unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let lines4: Vec<&str> = edits4[0].new_text.lines().collect();
+            assert_eq!(lines4[1], "    [# a {step1 click}]");
+        }
+
+        #[test]
+        fn test_lsp_formatting_unchanged_and_syntax_error_return_none() {
+            let mut server = Server::new_dummy();
+
+            let clean_uri: Uri = "file:///clean.lam".parse().unwrap();
+            open_doc(&mut server, &clean_uri, 1, "猫猫\n${+ 1 2}\n");
+            let resp = server.request(format_req(1, &clean_uri, 4));
+            let edits: Option<Vec<TextEdit>> =
+                serde_json::from_value(resp.response_result.unwrap()).unwrap();
+            assert_eq!(edits, None);
+
+            let broken_uri: Uri = "file:///broken.lam".parse().unwrap();
+            open_doc(&mut server, &broken_uri, 1, "${+ 1");
+            let resp = server.request(format_req(2, &broken_uri, 4));
+            let edits: Option<Vec<TextEdit>> =
+                serde_json::from_value(resp.response_result.unwrap()).unwrap();
+            assert_eq!(edits, None);
+        }
+
+        #[test]
+        fn test_lsp_formatting_error_responses() {
+            let mut server = Server::new_dummy();
+            let uri: Uri = "file:///missing.lam".parse().unwrap();
+
+            // Unopened document -> InvalidRequest
+            let resp = server.request(format_req(1, &uri, 4));
+            assert_eq!(
+                resp.response_result.unwrap_err().code,
+                ErrorCode::InvalidRequest as i32
+            );
+
+            // Closed document -> InvalidRequest
+            open_doc(&mut server, &uri, 1, "${+ 1 2}");
+            server.notification(Notification::new(
+                DidCloseTextDocument::METHOD.into(),
+                DidCloseTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                },
+            ));
+            let resp = server.request(format_req(2, &uri, 4));
+            assert_eq!(
+                resp.response_result.unwrap_err().code,
+                ErrorCode::InvalidRequest as i32
+            );
+
+            // Malformed params -> InvalidParams
+            let bad_params =
+                lsp_server::Request::new(3.into(), Formatting::METHOD.into(), serde_json::json!(1));
+            let resp = server.request(bad_params);
+            assert_eq!(
+                resp.response_result.unwrap_err().code,
+                ErrorCode::InvalidParams as i32
+            );
+
+            // Unsupported method -> MethodNotFound
+            let unknown =
+                lsp_server::Request::new(4.into(), "textDocument/unknown".into(), serde_json::Value::Null);
+            let resp = server.request(unknown);
+            assert_eq!(
+                resp.response_result.unwrap_err().code,
+                ErrorCode::MethodNotFound as i32
+            );
         }
     }
 }
