@@ -613,9 +613,14 @@ pub fn raw_template_open(text: &str, i: usize) -> Option<usize> {
     raw_template_head(text, i)
 }
 
-/// Where a template's body starts, when `text` at `i` starts with `f"{`.
+/// Skip the optional editor language hint along with the template opener.
 fn raw_template_head(text: &str, i: usize) -> Option<usize> {
-    text[i..].starts_with("f\"{").then_some(i + 3)
+    let rest = text[i..].strip_prefix("f\"")?;
+    let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')).count();
+    if len != 0 && !rest.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    rest[len..].starts_with('{').then_some(i + len + 3)
 }
 
 /// End (exclusive, after the closing `}"`) of a template whose body starts at `body`. The body ends at the
@@ -632,7 +637,7 @@ pub fn raw_template_end(text: &str, body: usize) -> Result<usize, ScanError> {
             _ => i += 1,
         }
     }
-    let head = text[..body].rfind(['f', 'l']).unwrap_or(body);
+    let head = text[..body].rfind("f\"").unwrap_or(body);
     Err(("unterminated template: its text ends at the first `}\"` outside a `$` hole".into(), head, text.len(), None))
 }
 

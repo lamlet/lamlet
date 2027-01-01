@@ -227,6 +227,12 @@ concatenation, so it is a String; with only constant holes it folds to a constan
 a region. `[f "..."]` and `[latex "..."]` are retired. A formula is std's record `Latex = {latex: String}`, made
 by `{latex s}`.
 
+**Editor hints.** A tag such as `cpp` in `f"cpp{...}"` lets an editor choose a parser without coupling
+Lamlet to a registry of languages. The tag is discarded when scanning the opener, so it cannot affect
+macro matching, typing, escaping, or evaluation. In prose, `$f"cpp{` now starts a template where it
+previously read the binding `f` followed by literal text. Write `$f"{$f}"` before the literal text
+to keep that lookup separate.
+
 **Why.** In `[f "..."]` a quote ended the template, so prose with quotes needed `\"`, and a hole could not
 hold a String literal at all. Text without delimiters (`[f Hello, ${...}]`) would need balanced brackets and an
 escape for a lone `]`. `}"` is a terminator that ordinary text almost never contains, and the one text it

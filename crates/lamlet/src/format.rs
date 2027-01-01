@@ -344,13 +344,13 @@ mod tests {
     fn prose_strings_templates_and_glued_tokens_are_kept() {
         let args: Vec<String> = (0..20).map(|i| format!("arg{i}")).collect();
         let source = format!(
-            "Prose with $$[Import* x], `$$y`, and $name.\n$[# s {{x.f \"a }} ] \\\" b\" f\"{{x ${{spoken {{n}}}} y}}\" ;{{ note }} {}}}]\n",
+            "Prose with $$[Import* x], `$$y`, and $name.\n$[# s {{x.f \"a }} ] \\\" b\" f\"cpp{{x ${{spoken {{n}}}} y}}\" ;{{ note }} {}}}]\n",
             args.join(" ")
         );
         let out = fmt(&source);
         assert_eq!(tokens(&out).0, tokens(&source).0);
         assert!(out.starts_with("Prose with $$[Import* x], `$$y`, and $name.\n$[# s {x.f \"a } ] \\\" b\""), "{out}");
-        assert!(out.contains("f\"{x ${spoken {n}} y}\""), "{out}");
+        assert!(out.contains("f\"cpp{x ${spoken {n}} y}\""), "{out}");
     }
 
     #[test]

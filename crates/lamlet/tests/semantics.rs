@@ -558,6 +558,16 @@ fn strings_and_formatting() {
 }
 
 #[test]
+fn template_language_hints() {
+    let tagged = r#"$[# who "World"] $f"cpp{std::println("Hello, $who!");}" "#;
+    assert_eq!(eval(&s(tagged)), eval(&s(&tagged.replace("cpp", ""))));
+    assert_eq!(one(&s(r#"$[% f"unknown_2-test{${str f"html{<p>$$</p>}"}}"]"#)), "\"<p>$</p>\"");
+    assert_eq!(one(&s(r#"$;{f"cpp{] " }"} $f"sql{${+ 1 2}}""#)), "\"3\"");
+    fails_with(&s(r#"$[# xs {' 1}] $f"cpp{$xs}""#), DiagKind::Type, "template hole");
+    fails_with(&s(r#"$f"fluff{missing"#), DiagKind::Syntax, "unterminated template");
+}
+
+#[test]
 fn latex_formulas() {
     // A Latex is std's record {latex: String}, made from a template whose backslashes are text.
     assert_eq!(eval(&s("$[# a {latex \"x^2\"}] ${latex f\"{\\sqrt{${latexSource a} + ${+ 1 2}}}\"} ${latexSource {latex f\"{$$\\alpha}\"}}")), vec![

@@ -332,6 +332,10 @@ $[# {quote p} f"{${.name p} said "${.words p}"}"]   ;; Ada said "hi" (for {. nam
 $f"{a ${str "x"} b}"                                 ;; a x b: a hole may hold a String
 ```
 
+To highlight the text as another language, put its parser name before the opening brace.
+For example, `$f"cpp{std::println("Hello, $who!");}"` asks the editor for C++ highlighting while
+`$who` stays Lamlet. The hint has no effect on the resulting String or how holes are formatted.
+
 A hole `${...}` holds a form, so `${age}` *calls* `age`; read a binding with `$age`. There is also a runtime
 formatter and a joiner:
 

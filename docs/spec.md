@@ -154,6 +154,11 @@ hygiene, and every later stage see ordinary calls.
 
 `f"{text}"` is a String built from literal text and typed holes.
 
+- **Optional language hint.** An ASCII identifier matching `[A-Za-z][A-Za-z0-9_-]*` may appear between
+  `f"` and `{`, with no spaces. In both code and document regions, `f"cpp{...}"` and `$f"cpp{...}"` follow
+  the same rules as their untagged forms. The scanner discards the hint before processing the body.
+  All syntactically valid hints are accepted, regardless of editor support.
+
 - **The text ends at the first `}"` outside a hole.** Quotes, backslashes, and unbalanced braces or brackets in
   the text are literal: `f"{He said "hi" [sic] \o/}"`. There are no escapes.
 - **Holes** use the document convention: `$name` and `$pkg::name` read a binding, `${...}` and `$[...]` hold one
