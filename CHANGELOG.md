@@ -6,8 +6,13 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ## Unreleased
 
+## 0.4.6 (2027-01-01)
+
 ### Added
 
+- Optional language hints on string templates. In `f"cpp{std::println("Hello, $who!");}"`, editors
+  can highlight the literal text as C++ and the holes as Lamlet. The compiler discards the hint,
+  so the resulting String is identical to the untagged version.
 - Inferred host contracts: `Document::contract`, `Document::contracts`, `HostContract`, and `TypeScheme` on
   the Rust embedding surface, with matching Python `Document.contract`, `Document.contracts`, and `Contract`
   objects. A contract is a self-contained, `Send + Sync` scheme with constrained variables, resolved effects,
@@ -37,6 +42,8 @@ bytecode version (`BYTECODE_VERSION`) are tracked separately from the crate vers
 
 ### Changed
 
+- In document prose, `$f"cpp{` and similar tagged openers now start a template. Previously, they
+  read the binding `f` and treated the following text as prose.
 - Contract signatures now print with ASCII `forall` and `=>` instead of Unicode `∀` and `⇒`, for example
   `describe : forall a. Fn([a], String)` and
   `render : forall a. a has .name : String, a has .prefix : String => Fn([a], String)`, in Rust and Python.
