@@ -2,6 +2,7 @@
 name = "lamlet-lsp"
 version.workspace = true
 edition.workspace = true
+description = "Lamlet language server: LSP implementation for Lamlet"
 license.workspace = true
 
 [dependencies]

@@ -18,9 +18,22 @@
         pkgs = import nixpkgs {
           inherit system overlays;
         };
+        init_lua_clean = pkgs.writeText "init_clean.lua" ''
+          vim.filetype.add({ extension = { lam = "lamlet" } })
+          vim.diagnostic.config({ virtual_text = true })
+          vim.lsp.config("lamlet", {
+            cmd = { "lamlet-lsp" },
+            filetypes = { "lamlet" },
+          })
+          vim.lsp.enable("lamlet")
+        '';
       in {
         devShells.default = with pkgs;
           mkShell {
+            shellHook = ''
+              export PATH="$PWD/target/debug:$PATH"
+              export LSP_LUAINIT=${init_lua_clean}
+            '';
             buildInputs = [
               (pkgs.rust-bin.fromRustupToolchainFile
                 ./rust-toolchain.toml)
